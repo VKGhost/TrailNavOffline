@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TrailNav Offline</string>
+    <string name="notification_channel_tracking">TrailNav GPS Tracking</string>
+    <string name="notification_channel_tracking_desc">Persistent notification while recording GPX tracks and running background GNSS</string>
+    <string name="car_zoom_in">Zoom In</string>
+    <string name="car_zoom_out">Zoom Out</string>
+    <string name="car_recenter">Recenter</string>
+    <string name="car_record">Record</string>
+    <string name="car_stop_record">Stop</string>
+    <string name="car_trails_title">Saved Waypoints &amp; Trailheads</string>
+</resources>

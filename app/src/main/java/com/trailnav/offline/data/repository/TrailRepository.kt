@@ -1,0 +1,713 @@
+package com.trailnav.offline.data.repository
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.net.Uri
+import com.trailnav.offline.data.db.OfflineMapPackEntity
+import com.trailnav.offline.data.db.TrackEntity
+import com.trailnav.offline.data.db.TrackPointEntity
+import com.trailnav.offline.data.db.TrailDatabase
+import com.trailnav.offline.data.db.WaypointEntity
+import com.trailnav.offline.data.gpx.GpxParser
+import com.trailnav.offline.data.maps.MbTilesLocalServer
+import com.trailnav.offline.data.maps.OfflineMapManager
+import com.trailnav.offline.data.model.ActiveDestination
+import com.trailnav.offline.data.model.AppSettings
+import com.trailnav.offline.data.model.ComputedRoute
+import com.trailnav.offline.data.model.MapStylePreset
+import com.trailnav.offline.data.model.NavigationViewMode
+import com.trailnav.offline.data.model.PackDownloadState
+import com.trailnav.offline.data.model.RegionDetailLevel
+import com.trailnav.offline.data.model.RegionSubdivision
+import com.trailnav.offline.data.model.RegionalPackItem
+import com.trailnav.offline.data.model.TelemetryState
+import com.trailnav.offline.data.model.UnitSystem
+import com.trailnav.offline.data.nav.AddressSearchResult
+import com.trailnav.offline.data.nav.DestinationGeocoder
+import com.trailnav.offline.data.nav.RouteEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class MapCameraCommand(
+    val latitude: Double,
+    val longitude: Double,
+    val zoom: Double? = null
+)
+
+data class TrackRenderData(
+    val track: TrackEntity,
+    val points: List<TrackPointEntity>
+)
+
+class TrailRepository(private val context: Context) {
+
+    private val db = TrailDatabase.getInstance(context)
+    private val dao = db.trailDao()
+    val mbTilesServer = MbTilesLocalServer()
+    val offlineMapManager = OfflineMapManager(context)
+
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences("trailnav_settings", Context.MODE_PRIVATE)
+
+    private val _telemetry = MutableStateFlow(TelemetryState())
+    val telemetry: StateFlow<TelemetryState> = _telemetry.asStateFlow()
+
+    private val _settings = MutableStateFlow(loadSettings())
+    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var routingJob: Job? = null
+
+    private val _activeDestination = MutableStateFlow<ActiveDestination?>(null)
+    val activeDestination: StateFlow<ActiveDestination?> = _activeDestination.asStateFlow()
+
+    private val _activeRoute = MutableStateFlow<ComputedRoute?>(null)
+    val activeRoute: StateFlow<ComputedRoute?> = _activeRoute.asStateFlow()
+
+    private val _isComputingRoute = MutableStateFlow(false)
+    val isComputingRoute: StateFlow<Boolean> = _isComputingRoute.asStateFlow()
+
+    private val _navigationMode = MutableStateFlow(NavigationViewMode.OVERVIEW)
+    val navigationMode: StateFlow<NavigationViewMode> = _navigationMode.asStateFlow()
+
+    private val _styleRevision = MutableStateFlow(0)
+    val styleRevision: StateFlow<Int> = _styleRevision.asStateFlow()
+
+    private val _cameraCommands = MutableSharedFlow<MapCameraCommand>(extraBufferCapacity = 8)
+    val cameraCommands: SharedFlow<MapCameraCommand> = _cameraCommands.asSharedFlow()
+
+    private val _statusMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val statusMessages: SharedFlow<String> = _statusMessages.asSharedFlow()
+
+    val tracks: Flow<List<TrackEntity>> = dao.observeTracks()
+    val waypoints: Flow<List<WaypointEntity>> = dao.observeWaypoints()
+    val mapPacks: Flow<List<OfflineMapPackEntity>> = dao.observeMapPacks()
+    val activeMapPack: Flow<OfflineMapPackEntity?> = dao.observeActiveMapPack()
+    val downloadStates: StateFlow<Map<String, PackDownloadState>> = offlineMapManager.downloads
+
+    val renderableTracks: Flow<List<TrackRenderData>> = combine(
+        dao.observeTracks(),
+        dao.observeAllTrackPoints()
+    ) { trackList, allPoints ->
+        val grouped = allPoints.groupBy { it.trackId }
+        trackList.map { track ->
+            TrackRenderData(track = track, points = grouped[track.id].orEmpty())
+        }
+    }
+
+    private fun loadSettings(): AppSettings {
+        val unitName = prefs.getString(KEY_UNIT_SYSTEM, UnitSystem.METRIC.name) ?: UnitSystem.METRIC.name
+        val styleName = prefs.getString(KEY_MAP_STYLE, MapStylePreset.DARK.name) ?: MapStylePreset.DARK.name
+        return AppSettings(
+            unitSystem = runCatching { UnitSystem.valueOf(unitName) }.getOrDefault(UnitSystem.METRIC),
+            mapStylePreset = runCatching { MapStylePreset.valueOf(styleName) }.getOrDefault(MapStylePreset.DARK),
+            keepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN_ON, true),
+            brightnessLockEnabled = prefs.getBoolean(KEY_BRIGHTNESS_LOCK, false),
+            lockedBrightness = prefs.getFloat(KEY_LOCKED_BRIGHTNESS, 0.85f),
+            safTreeUri = prefs.getString(KEY_SAF_TREE_URI, null),
+            connectWaypointsAsRoute = prefs.getBoolean(KEY_CONNECT_WAYPOINTS, false),
+            allowHighways = prefs.getBoolean(KEY_ALLOW_HIGHWAYS, true),
+            allowFerries = prefs.getBoolean(KEY_ALLOW_FERRIES, true),
+            allowTolls = prefs.getBoolean(KEY_ALLOW_TOLLS, true)
+        )
+    }
+
+    fun updateUnitSystem(unitSystem: UnitSystem) {
+        prefs.edit().putString(KEY_UNIT_SYSTEM, unitSystem.name).apply()
+        _settings.update { it.copy(unitSystem = unitSystem) }
+    }
+
+    fun updateMapStyle(preset: MapStylePreset) {
+        prefs.edit().putString(KEY_MAP_STYLE, preset.name).apply()
+        _settings.update { it.copy(mapStylePreset = preset) }
+    }
+
+    fun updateKeepScreenOn(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_KEEP_SCREEN_ON, enabled).apply()
+        _settings.update { it.copy(keepScreenOn = enabled) }
+    }
+
+    fun updateBrightnessLock(enabled: Boolean, level: Float = _settings.value.lockedBrightness) {
+        val clamped = level.coerceIn(0.15f, 1.0f)
+        prefs.edit()
+            .putBoolean(KEY_BRIGHTNESS_LOCK, enabled)
+            .putFloat(KEY_LOCKED_BRIGHTNESS, clamped)
+            .apply()
+        _settings.update { it.copy(brightnessLockEnabled = enabled, lockedBrightness = clamped) }
+    }
+
+    fun saveSafTreeUri(uriString: String) {
+        prefs.edit().putString(KEY_SAF_TREE_URI, uriString).apply()
+        _settings.update { it.copy(safTreeUri = uriString) }
+    }
+
+    fun updateConnectWaypointsAsRoute(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CONNECT_WAYPOINTS, enabled).apply()
+        _settings.update { it.copy(connectWaypointsAsRoute = enabled) }
+    }
+
+    fun updateRoutingPreferences(
+        allowHighways: Boolean = _settings.value.allowHighways,
+        allowFerries: Boolean = _settings.value.allowFerries,
+        allowTolls: Boolean = _settings.value.allowTolls
+    ) {
+        prefs.edit()
+            .putBoolean(KEY_ALLOW_HIGHWAYS, allowHighways)
+            .putBoolean(KEY_ALLOW_FERRIES, allowFerries)
+            .putBoolean(KEY_ALLOW_TOLLS, allowTolls)
+            .apply()
+        _settings.update {
+            it.copy(
+                allowHighways = allowHighways,
+                allowFerries = allowFerries,
+                allowTolls = allowTolls
+            )
+        }
+        if (_activeDestination.value != null) {
+            recalculateActiveRoute()
+        }
+    }
+
+    fun setNavigationMode(mode: NavigationViewMode) {
+        _navigationMode.value = mode
+    }
+
+    fun toggleNavigationMode() {
+        _navigationMode.value = if (_navigationMode.value == NavigationViewMode.DRIVING) {
+            NavigationViewMode.OVERVIEW
+        } else {
+            NavigationViewMode.DRIVING
+        }
+    }
+
+    fun setActiveDestination(name: String, latitude: Double, longitude: Double, waypointId: Long? = null) {
+        _activeDestination.value = ActiveDestination(
+            name = name,
+            latitude = latitude,
+            longitude = longitude,
+            waypointId = waypointId
+        )
+        _navigationMode.value = NavigationViewMode.DRIVING
+        recalculateActiveRoute()
+    }
+
+    fun clearActiveDestination() {
+        routingJob?.cancel()
+        _activeDestination.value = null
+        _activeRoute.value = null
+        _isComputingRoute.value = false
+        _navigationMode.value = NavigationViewMode.OVERVIEW
+    }
+
+    fun recalculateActiveRoute() {
+        val dest = _activeDestination.value ?: return
+        routingJob?.cancel()
+        routingJob = repoScope.launch {
+            _isComputingRoute.value = true
+            try {
+                val start = _telemetry.value
+                val s = _settings.value
+                val route = RouteEngine.computeBestRoute(
+                    stops = listOf(start.latitude to start.longitude, dest.latitude to dest.longitude),
+                    allowHighways = s.allowHighways,
+                    allowFerries = s.allowFerries,
+                    allowTolls = s.allowTolls
+                )
+                _activeRoute.value = route
+            } finally {
+                _isComputingRoute.value = false
+            }
+        }
+    }
+
+    suspend fun searchAddresses(query: String): List<AddressSearchResult> {
+        val snapshot = dao.getWaypointsSnapshot()
+        val t = _telemetry.value
+        return DestinationGeocoder.searchAddress(
+            context = context,
+            query = query,
+            savedWaypoints = snapshot,
+            nearLat = t.latitude,
+            nearLon = t.longitude
+        )
+    }
+
+    fun emitCameraFocus(latitude: Double, longitude: Double, zoom: Double? = 14.0) {
+        _cameraCommands.tryEmit(MapCameraCommand(latitude, longitude, zoom))
+    }
+
+    fun postMessage(message: String) {
+        _statusMessages.tryEmit(message)
+    }
+
+    // Telemetry & Track Recording
+    fun updateLocationTelemetry(
+        latitude: Double,
+        longitude: Double,
+        altitudeMeters: Double?,
+        speedMps: Float,
+        accuracyMeters: Float?,
+        bearingDegrees: Float,
+        provider: String,
+        timestampMillis: Long
+    ) {
+        _telemetry.update { current ->
+            current.copy(
+                hasFix = true,
+                latitude = latitude,
+                longitude = longitude,
+                altitudeMeters = altitudeMeters,
+                speedMps = speedMps,
+                accuracyMeters = accuracyMeters,
+                bearingDegrees = if (bearingDegrees > 0f) bearingDegrees else current.bearingDegrees,
+                provider = provider,
+                timestampMillis = timestampMillis
+            )
+        }
+    }
+
+    suspend fun startNewRecordingTrack(): Long = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        dao.finishActiveRecordings(now)
+        val label = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(now))
+        val trackId = dao.insertTrack(
+            TrackEntity(
+                name = "Trail $label",
+                colorHex = "#FF3D00",
+                visible = true,
+                isRecording = true,
+                startedAtMillis = now
+            )
+        )
+        _telemetry.update {
+            it.copy(
+                isRecording = true,
+                activeTrackId = trackId,
+                recordedDistanceMeters = 0.0,
+                recordedPointsCount = 0,
+                recordingStartedAtMillis = now
+            )
+        }
+        trackId
+    }
+
+    suspend fun resumeExistingRecordingIfAny(): Long? = withContext(Dispatchers.IO) {
+        val active = dao.getActiveRecordingTrack() ?: return@withContext null
+        val points = dao.getPointsForTrack(active.id)
+        _telemetry.update {
+            it.copy(
+                isRecording = true,
+                activeTrackId = active.id,
+                recordedDistanceMeters = active.distanceMeters,
+                recordedPointsCount = points.size,
+                recordingStartedAtMillis = active.startedAtMillis
+            )
+        }
+        active.id
+    }
+
+    suspend fun stopRecordingTrack(): Long? = withContext(Dispatchers.IO) {
+        val activeId = _telemetry.value.activeTrackId ?: dao.getActiveRecordingTrack()?.id
+        dao.finishActiveRecordings(System.currentTimeMillis())
+        _telemetry.update {
+            it.copy(
+                isRecording = false,
+                activeTrackId = null,
+                recordingStartedAtMillis = null
+            )
+        }
+        activeId
+    }
+
+    suspend fun appendRecordingPoint(
+        latitude: Double,
+        longitude: Double,
+        altitudeMeters: Double?,
+        speedMps: Float?,
+        accuracyMeters: Float?,
+        timestampMillis: Long
+    ) = withContext(Dispatchers.IO) {
+        val trackId = _telemetry.value.activeTrackId ?: return@withContext
+        val lastPoint = dao.getLastPointForTrack(trackId)
+        val deltaMeters = if (lastPoint != null) {
+            GpxParser.haversineMeters(lastPoint.latitude, lastPoint.longitude, latitude, longitude)
+        } else {
+            0.0
+        }
+        // Ignore jitter smaller than 2m unless it's the first point
+        if (lastPoint != null && deltaMeters < 2.0) return@withContext
+
+        dao.insertTrackPoint(
+            TrackPointEntity(
+                trackId = trackId,
+                latitude = latitude,
+                longitude = longitude,
+                altitudeMeters = altitudeMeters,
+                speedMps = speedMps,
+                accuracyMeters = accuracyMeters,
+                timestampMillis = timestampMillis
+            )
+        )
+        val newTotalDistance = _telemetry.value.recordedDistanceMeters + deltaMeters
+        dao.updateTrackDistance(trackId, newTotalDistance)
+        _telemetry.update {
+            it.copy(
+                recordedDistanceMeters = newTotalDistance,
+                recordedPointsCount = it.recordedPointsCount + 1
+            )
+        }
+    }
+
+    // GPX Import & Export
+    suspend fun importGpxFromUri(uri: Uri, fallbackName: String = "Imported Trail"): String =
+        withContext(Dispatchers.IO) {
+            val parsed = context.contentResolver.openInputStream(uri)?.use { stream ->
+                GpxParser.parse(stream, fallbackName)
+            } ?: throw IllegalStateException("Could not open GPX file")
+
+            var importedTracks = 0
+            var importedWaypoints = 0
+            var firstLat: Double? = null
+            var firstLon: Double? = null
+
+            val paletteColors = listOf("#76FF03", "#00E5FF", "#FFB300", "#FF4081", "#B388FF")
+            parsed.tracks.forEachIndexed { idx, track ->
+                val dist = GpxParser.computeTrackDistanceMeters(track.points)
+                val trackId = dao.insertTrack(
+                    TrackEntity(
+                        name = track.name,
+                        colorHex = paletteColors[idx % paletteColors.size],
+                        visible = true,
+                        isRecording = false,
+                        distanceMeters = dist,
+                        sourceUri = uri.toString()
+                    )
+                )
+                val entities = track.points.map { pt ->
+                    TrackPointEntity(
+                        trackId = trackId,
+                        latitude = pt.latitude,
+                        longitude = pt.longitude,
+                        altitudeMeters = pt.elevationMeters,
+                        speedMps = null,
+                        accuracyMeters = null,
+                        timestampMillis = pt.timestampMillis
+                    )
+                }
+                dao.insertTrackPoints(entities)
+                if (firstLat == null && entities.isNotEmpty()) {
+                    firstLat = entities.first().latitude
+                    firstLon = entities.first().longitude
+                }
+                importedTracks++
+            }
+
+            if (parsed.waypoints.isNotEmpty()) {
+                val wpts = parsed.waypoints.map { w ->
+                    if (firstLat == null) {
+                        firstLat = w.latitude
+                        firstLon = w.longitude
+                    }
+                    WaypointEntity(
+                        name = w.name,
+                        category = w.category,
+                        description = w.description,
+                        latitude = w.latitude,
+                        longitude = w.longitude,
+                        elevationMeters = w.elevationMeters
+                    )
+                }
+                dao.insertWaypoints(wpts)
+                importedWaypoints = wpts.size
+            }
+
+            if (firstLat != null && firstLon != null) {
+                emitCameraFocus(firstLat!!, firstLon!!, 13.0)
+            }
+            "Imported $importedTracks track(s) and $importedWaypoints waypoint(s)"
+        }
+
+    suspend fun exportTrackToGpxFile(trackId: Long): File = withContext(Dispatchers.IO) {
+        val track = dao.getTrackById(trackId) ?: throw IllegalArgumentException("Track not found")
+        val points = dao.getPointsForTrack(trackId)
+        val waypointsSnapshot = dao.getWaypointsSnapshot()
+        val safeName = track.name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val outFile = File(offlineMapManager.gpxExportsDirectory, "$safeName.gpx")
+        FileOutputStream(outFile).use { out ->
+            GpxParser.export(out, track, points, waypointsSnapshot)
+        }
+        outFile
+    }
+
+    suspend fun toggleTrackVisibility(trackId: Long, visible: Boolean) = withContext(Dispatchers.IO) {
+        dao.setTrackVisibility(trackId, visible)
+    }
+
+    suspend fun setTrackColor(trackId: Long, colorHex: String) = withContext(Dispatchers.IO) {
+        dao.setTrackColor(trackId, colorHex)
+    }
+
+    suspend fun deleteTrack(track: TrackEntity) = withContext(Dispatchers.IO) {
+        dao.deleteTrack(track)
+    }
+
+    // Waypoints
+    suspend fun addWaypoint(
+        name: String,
+        category: String,
+        latitude: Double,
+        longitude: Double,
+        elevationMeters: Double? = null,
+        description: String = ""
+    ): Long = withContext(Dispatchers.IO) {
+        val nextOrder = (dao.getMaxWaypointSortOrder() ?: -1) + 1
+        dao.insertWaypoint(
+            WaypointEntity(
+                name = name,
+                category = category,
+                description = description,
+                latitude = latitude,
+                longitude = longitude,
+                elevationMeters = elevationMeters,
+                visible = true,
+                sortOrder = nextOrder
+            )
+        )
+    }
+
+    suspend fun updateWaypoint(waypoint: WaypointEntity) = withContext(Dispatchers.IO) {
+        dao.updateWaypoint(waypoint)
+        // Keep active destination synced if it points to this waypoint
+        val currentDest = _activeDestination.value
+        if (currentDest?.waypointId == waypoint.id) {
+            _activeDestination.value = currentDest.copy(
+                name = waypoint.name,
+                latitude = waypoint.latitude,
+                longitude = waypoint.longitude
+            )
+        }
+    }
+
+    suspend fun toggleWaypointVisibility(waypointId: Long, visible: Boolean) = withContext(Dispatchers.IO) {
+        dao.setWaypointVisibility(waypointId, visible)
+    }
+
+    suspend fun moveWaypoint(waypointId: Long, moveUp: Boolean) = withContext(Dispatchers.IO) {
+        val list = dao.getWaypointsSnapshot().toMutableList()
+        // Normalize sort orders first
+        list.forEachIndexed { idx, w ->
+            if (w.sortOrder != idx) dao.updateWaypointSortOrder(w.id, idx)
+        }
+        val idx = list.indexOfFirst { it.id == waypointId }
+        if (idx < 0) return@withContext
+        val targetIdx = if (moveUp) idx - 1 else idx + 1
+        if (targetIdx !in list.indices) return@withContext
+        dao.updateWaypointSortOrder(list[idx].id, targetIdx)
+        dao.updateWaypointSortOrder(list[targetIdx].id, idx)
+    }
+
+    suspend fun advanceToNextWaypoint(): WaypointEntity? = withContext(Dispatchers.IO) {
+        val visibleList = dao.getWaypointsSnapshot().filter { it.visible }
+        if (visibleList.isEmpty()) return@withContext null
+        val currentId = _activeDestination.value?.waypointId
+        val nextIndex = if (currentId == null) {
+            0
+        } else {
+            val idx = visibleList.indexOfFirst { it.id == currentId }
+            if (idx < 0) 0 else (idx + 1) % visibleList.size
+        }
+        val next = visibleList[nextIndex]
+        setActiveDestination(next.name, next.latitude, next.longitude, next.id)
+        next
+    }
+
+    suspend fun deleteWaypoint(waypoint: WaypointEntity) = withContext(Dispatchers.IO) {
+        dao.deleteWaypoint(waypoint)
+        if (_activeDestination.value?.waypointId == waypoint.id) {
+            _activeDestination.value = null
+        }
+    }
+
+    suspend fun deleteAllWaypoints() = withContext(Dispatchers.IO) {
+        dao.deleteAllWaypoints()
+        if (_activeDestination.value?.waypointId != null) {
+            _activeDestination.value = null
+        }
+    }
+
+    suspend fun exportAllWaypointsToGpx(): File = withContext(Dispatchers.IO) {
+        val waypointsSnapshot = dao.getWaypointsSnapshot()
+        val label = SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.US).format(Date())
+        val outFile = File(offlineMapManager.gpxExportsDirectory, "TrailNav_Waypoints_$label.gpx")
+        val dummyTrack = TrackEntity(name = "TrailNav Waypoints $label", visible = false)
+        FileOutputStream(outFile).use { out ->
+            GpxParser.export(out, dummyTrack, emptyList(), waypointsSnapshot)
+        }
+        outFile
+    }
+
+    suspend fun getWaypointsSnapshot(): List<WaypointEntity> = withContext(Dispatchers.IO) {
+        dao.getWaypointsSnapshot()
+    }
+
+    // Offline Map Packs
+    suspend fun importMapPackFromUri(uri: Uri, displayNameOverride: String? = null): OfflineMapPackEntity {
+        val imported = offlineMapManager.importMapFromUri(uri, displayNameOverride)
+        val existing = dao.findMapPackByPath(imported.localFilePath)
+        val packId = if (existing != null) {
+            dao.insertMapPack(imported.copy(id = existing.id))
+            existing.id
+        } else {
+            dao.insertMapPack(imported)
+        }
+        dao.setActiveMapPack(packId)
+        imported.centerLat?.let { lat ->
+            imported.centerLon?.let { lon ->
+                emitCameraFocus(lat, lon, 11.0)
+            }
+        }
+        return imported.copy(id = packId, isActive = true)
+    }
+
+    suspend fun scanAndImportSafFolder(treeUri: Uri): String = withContext(Dispatchers.IO) {
+        saveSafTreeUri(treeUri.toString())
+        val scanned = offlineMapManager.scanSafTree(treeUri)
+        var importedMaps = 0
+        var importedGpx = 0
+        scanned.mapFiles.forEach { doc ->
+            runCatching {
+                importMapPackFromUri(doc.uri, doc.name)
+                importedMaps++
+            }
+        }
+        scanned.gpxFiles.forEach { doc ->
+            runCatching {
+                importGpxFromUri(doc.uri, doc.name?.substringBeforeLast(".") ?: "SD Trail")
+                importedGpx++
+            }
+        }
+        "Scanned folder: $importedMaps map pack(s), $importedGpx GPX file(s)"
+    }
+
+    fun startOrResumePackDownload(pack: RegionalPackItem) {
+        offlineMapManager.startOrResumeDownload(pack) { entity ->
+            val existing = dao.findMapPackByPath(entity.localFilePath)
+            val id = if (existing != null) {
+                dao.insertMapPack(entity.copy(id = existing.id))
+                existing.id
+            } else {
+                dao.insertMapPack(entity)
+            }
+            dao.setActiveMapPack(id)
+            emitCameraFocus(pack.centerLat, pack.centerLon, pack.defaultZoom.toDouble())
+            postMessage("Downloaded & activated ${pack.name}")
+        }
+    }
+
+    fun startOrResumeRegionDownload(region: RegionSubdivision, detailLevel: RegionDetailLevel) {
+        offlineMapManager.startOrResumeRegionExtract(region, detailLevel) { entity ->
+            val existing = dao.findMapPackByPath(entity.localFilePath)
+            val id = if (existing != null) {
+                dao.insertMapPack(entity.copy(id = existing.id))
+                existing.id
+            } else {
+                dao.insertMapPack(entity)
+            }
+            dao.setActiveMapPack(id)
+            emitCameraFocus(region.centerLat, region.centerLon, region.defaultZoom.toDouble())
+            postMessage("Downloaded & activated ${region.name}")
+        }
+    }
+
+    fun cancelRegionDownload(regionId: String) {
+        offlineMapManager.cancelRegionExtract(regionId)
+    }
+
+    fun downloadHighDetailTrailsAround(
+        packId: String,
+        label: String,
+        centerLat: Double,
+        centerLon: Double,
+        radiusKm: Double = 28.0
+    ) {
+        repoScope.launch {
+            val activePack = dao.getActiveMapPackSnapshot()
+            offlineMapManager.startOrResumeTrailDetailExtract(
+                packId = packId,
+                label = label,
+                centerLat = centerLat,
+                centerLon = centerLon,
+                radiusKm = radiusKm,
+                mergeTargetPack = activePack,
+                onBeforeMerge = { mbTilesServer.closeDatabase() }
+            ) { entity, wasMerged ->
+                if (wasMerged) {
+                    dao.insertMapPack(entity)
+                    mbTilesServer.openMbTiles(entity.localFilePath, forceReopen = true)
+                    _styleRevision.update { it + 1 }
+                    emitCameraFocus(centerLat, centerLon, 13.5)
+                    postMessage("Merged z12-z14 trails into ${entity.name}")
+                } else {
+                    val existing = dao.findMapPackByPath(entity.localFilePath)
+                    val id = if (existing != null) {
+                        dao.insertMapPack(entity.copy(id = existing.id))
+                        existing.id
+                    } else {
+                        dao.insertMapPack(entity)
+                    }
+                    dao.setActiveMapPack(id)
+                    _styleRevision.update { it + 1 }
+                    emitCameraFocus(centerLat, centerLon, 13.5)
+                    postMessage("Downloaded z0-z14 trails for $label")
+                }
+            }
+        }
+    }
+
+    suspend fun selectMapPack(pack: OfflineMapPackEntity) = withContext(Dispatchers.IO) {
+        dao.setActiveMapPack(pack.id)
+        if (pack.centerLat != null && pack.centerLon != null) {
+            emitCameraFocus(pack.centerLat, pack.centerLon, 11.0)
+        }
+    }
+
+    suspend fun clearActiveMapPack() = withContext(Dispatchers.IO) {
+        dao.clearActiveMapPack()
+    }
+
+    suspend fun deleteMapPack(pack: OfflineMapPackEntity) = withContext(Dispatchers.IO) {
+        runCatching { File(pack.localFilePath).delete() }
+        dao.deleteMapPack(pack)
+    }
+
+    companion object {
+        private const val KEY_UNIT_SYSTEM = "unit_system"
+        private const val KEY_MAP_STYLE = "map_style"
+        private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
+        private const val KEY_BRIGHTNESS_LOCK = "brightness_lock"
+        private const val KEY_LOCKED_BRIGHTNESS = "locked_brightness"
+        private const val KEY_SAF_TREE_URI = "saf_tree_uri"
+        private const val KEY_CONNECT_WAYPOINTS = "connect_waypoints_route"
+        private const val KEY_ALLOW_HIGHWAYS = "allow_highways"
+        private const val KEY_ALLOW_FERRIES = "allow_ferries"
+        private const val KEY_ALLOW_TOLLS = "allow_tolls"
+    }
+}

@@ -1,0 +1,352 @@
+package com.trailnav.offline.service
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Build
+import android.os.IBinder
+import android.os.Looper
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
+import com.trailnav.offline.R
+import com.trailnav.offline.TrailNavApp
+import com.trailnav.offline.data.repository.TrailRepository
+import com.trailnav.offline.ui.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+/**
+ * Persistent foreground location service (foregroundServiceType="location") that keeps
+ * GNSS telemetry streaming and logs track points to Room SQLite even when the screen
+ * sleeps or while projected to Android Auto.
+ */
+class LocationTrackingService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var repository: TrailRepository
+    private var locationManager: LocationManager? = null
+    private var fusedClient: FusedLocationProviderClient? = null
+    private var isLocationStarted = false
+    private var lastNotificationUpdateMs = 0L
+
+    private val fusedCallback = object : LocationCallback() {
+        override fun onLocationResult(result: LocationResult) {
+            result.lastLocation?.let { handleNewLocation(it) }
+        }
+    }
+
+    private val legacyListener = LocationListener { location ->
+        handleNewLocation(location)
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        repository = (application as TrailNavApp).repository
+        locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        createNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!hasLocationPermission()) {
+            Log.w(TAG, "Location permission not granted; stopping LocationTrackingService")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        promoteToForeground(isRecording = repository.telemetry.value.isRecording)
+        startLocationUpdates()
+
+        when (intent?.action) {
+            ACTION_START_RECORDING -> {
+                serviceScope.launch {
+                    repository.startNewRecordingTrack()
+                    updateNotification(force = true)
+                }
+            }
+            ACTION_STOP_RECORDING -> {
+                serviceScope.launch {
+                    repository.stopRecordingTrack()
+                    updateNotification(force = true)
+                }
+            }
+            ACTION_TOGGLE_RECORDING -> {
+                serviceScope.launch {
+                    if (repository.telemetry.value.isRecording) {
+                        repository.stopRecordingTrack()
+                    } else {
+                        repository.startNewRecordingTrack()
+                    }
+                    updateNotification(force = true)
+                }
+            }
+            ACTION_STOP_SERVICE -> {
+                serviceScope.launch {
+                    repository.stopRecordingTrack()
+                }
+                stopLocationUpdates()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            else -> {
+                serviceScope.launch {
+                    repository.resumeExistingRecordingIfAny()
+                    updateNotification(force = true)
+                }
+            }
+        }
+
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        stopLocationUpdates()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun hasLocationPermission(): Boolean {
+        val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+        val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION)
+        return fine == PackageManager.PERMISSION_GRANTED || coarse == PackageManager.PERMISSION_GRANTED
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startLocationUpdates() {
+        if (isLocationStarted || !hasLocationPermission()) return
+        isLocationStarted = true
+
+        // 1. Seed immediately with last known location from LocationManager if available
+        try {
+            val providers = locationManager?.getProviders(true).orEmpty()
+            val bestLast = providers
+                .mapNotNull { runCatching { locationManager?.getLastKnownLocation(it) }.getOrNull() }
+                .maxByOrNull { it.time }
+            if (bestLast != null) {
+                handleNewLocation(bestLast, recordPoint = false)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "LastKnownLocation unavailable: ${e.message}")
+        }
+
+        // 2. Register FusedLocationProviderClient when available
+        var fusedOk = false
+        try {
+            val client = LocationServices.getFusedLocationProviderClient(this)
+            val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1500L)
+                .setMinUpdateIntervalMillis(1000L)
+                .setMinUpdateDistanceMeters(1.0f)
+                .build()
+            client.requestLocationUpdates(request, fusedCallback, Looper.getMainLooper())
+            fusedClient = client
+            fusedOk = true
+            Log.i(TAG, "FusedLocationProviderClient updates started")
+        } catch (e: Exception) {
+            Log.w(TAG, "FusedLocationProvider unavailable (${e.message}); relying on LocationManager")
+        }
+
+        // 3. Always register native GPS_PROVIDER as resilient offline GNSS source
+        try {
+            val lm = locationManager
+            if (lm != null) {
+                if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                    lm.requestLocationUpdates(
+                        LocationManager.GPS_PROVIDER,
+                        1500L,
+                        1.0f,
+                        legacyListener,
+                        Looper.getMainLooper()
+                    )
+                }
+                if (!fusedOk && lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                    lm.requestLocationUpdates(
+                        LocationManager.NETWORK_PROVIDER,
+                        5000L,
+                        5.0f,
+                        legacyListener,
+                        Looper.getMainLooper()
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "LocationManager registration error: ${e.message}")
+        }
+    }
+
+    private fun stopLocationUpdates() {
+        if (!isLocationStarted) return
+        isLocationStarted = false
+        runCatching { fusedClient?.removeLocationUpdates(fusedCallback) }
+        runCatching { locationManager?.removeUpdates(legacyListener) }
+    }
+
+    private fun handleNewLocation(location: Location, recordPoint: Boolean = true) {
+        val altitude = if (location.hasAltitude()) location.altitude else null
+        val speed = if (location.hasSpeed()) location.speed.coerceAtLeast(0f) else 0f
+        val accuracy = if (location.hasAccuracy()) location.accuracy else null
+        val bearing = if (location.hasBearing()) location.bearing else 0f
+        val timestamp = if (location.time > 0L) location.time else System.currentTimeMillis()
+
+        repository.updateLocationTelemetry(
+            latitude = location.latitude,
+            longitude = location.longitude,
+            altitudeMeters = altitude,
+            speedMps = speed,
+            accuracyMeters = accuracy,
+            bearingDegrees = bearing,
+            provider = location.provider ?: "GNSS",
+            timestampMillis = timestamp
+        )
+
+        if (recordPoint && repository.telemetry.value.isRecording) {
+            serviceScope.launch {
+                repository.appendRecordingPoint(
+                    latitude = location.latitude,
+                    longitude = location.longitude,
+                    altitudeMeters = altitude,
+                    speedMps = speed,
+                    accuracyMeters = accuracy,
+                    timestampMillis = timestamp
+                )
+            }
+        }
+        updateNotification(force = false)
+    }
+
+    private fun promoteToForeground(isRecording: Boolean) {
+        val notification = buildNotification(isRecording)
+        val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        } else {
+            0
+        }
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
+    }
+
+    private fun updateNotification(force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastNotificationUpdateMs < 3000L) return
+        lastNotificationUpdateMs = now
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(NOTIFICATION_ID, buildNotification(repository.telemetry.value.isRecording))
+    }
+
+    private fun buildNotification(isRecording: Boolean): Notification {
+        val state = repository.telemetry.value
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val toggleIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, LocationTrackingService::class.java).apply {
+                action = if (isRecording) ACTION_STOP_RECORDING else ACTION_START_RECORDING
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val km = state.recordedDistanceMeters / 1000.0
+        val kmh = state.speedMps * 3.6f
+        val title = if (isRecording) "Recording GPX Track" else "TrailNav GNSS Active"
+        val content = if (isRecording) {
+            String.format(Locale.US, "%.2f km • %.1f km/h • %d pts", km, kmh, state.recordedPointsCount)
+        } else if (state.hasFix) {
+            String.format(Locale.US, "%.5f, %.5f • %.1f km/h", state.latitude, state.longitude, kmh)
+        } else {
+            "Acquiring offline GNSS fix..."
+        }
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_nav_arrow)
+            .setContentTitle(title)
+            .setContentText(content)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
+            .setContentIntent(openAppIntent)
+            .addAction(
+                if (isRecording) R.drawable.ic_car_stop else R.drawable.ic_car_record,
+                if (isRecording) "Stop Track" else "Record GPX",
+                toggleIntent
+            )
+            .build()
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                getString(R.string.notification_channel_tracking),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = getString(R.string.notification_channel_tracking_desc)
+            }
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    companion object {
+        private const val TAG = "LocationTrackingService"
+        private const val CHANNEL_ID = "trailnav_gnss_channel"
+        private const val NOTIFICATION_ID = 1042
+
+        const val ACTION_START_MONITORING = "com.trailnav.offline.action.START_MONITORING"
+        const val ACTION_START_RECORDING = "com.trailnav.offline.action.START_RECORDING"
+        const val ACTION_STOP_RECORDING = "com.trailnav.offline.action.STOP_RECORDING"
+        const val ACTION_TOGGLE_RECORDING = "com.trailnav.offline.action.TOGGLE_RECORDING"
+        const val ACTION_STOP_SERVICE = "com.trailnav.offline.action.STOP_SERVICE"
+
+        fun startMonitoring(context: Context) {
+            dispatchAction(context, ACTION_START_MONITORING)
+        }
+
+        fun startRecording(context: Context) {
+            dispatchAction(context, ACTION_START_RECORDING)
+        }
+
+        fun stopRecording(context: Context) {
+            dispatchAction(context, ACTION_STOP_RECORDING)
+        }
+
+        fun toggleRecording(context: Context) {
+            dispatchAction(context, ACTION_TOGGLE_RECORDING)
+        }
+
+        private fun dispatchAction(context: Context, action: String) {
+            val intent = Intent(context, LocationTrackingService::class.java).apply {
+                this.action = action
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+    }
+}
