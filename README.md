@@ -33,9 +33,50 @@ Standalone offline-first Android & Android Auto trail/overland navigation app bu
 - **Target / Compile SDK:** API 34 (Java 17)
 - **ABIs:** `arm64-v8a` and `x86_64` only (`armeabi-v7a` and `x86` excluded via `splits.abi` and `packaging.jniLibs.excludes`)
 
-## Building
+## Prerequisites
 
-Ensure `ANDROID_HOME` points to your Android SDK and JDK 17 is active, then run:
+- **JDK 17** (required by Android Gradle Plugin 8.7 & AndroidX Car App Library 1.8.0)
+- **Android SDK** with `platforms;android-34`, `build-tools;34.0.0`, and `platform-tools`
+
+### Arch Linux Quick Setup
+
+```bash
+sudo pacman -S jdk17-openjdk android-tools
+```
+
+Install the Android SDK platform & build-tools if you haven't already:
+
+```bash
+export ANDROID_HOME="$HOME/Android/Sdk"
+sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+sdkmanager --licenses
+```
+
+## Configure SDK Path (Required Before Building)
+
+Choose **either** method below:
+
+### Option 1: Set `ANDROID_HOME` (and `JAVA_HOME`) in your shell
+
+```bash
+export ANDROID_HOME="$HOME/Android/Sdk"
+export JAVA_HOME="/usr/lib/jvm/java-17-openjdk"
+export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+```
+
+*(Add those lines to `~/.bashrc` or `~/.zshrc` so every new terminal picks them up automatically.)*
+
+### Option 2: Create a local `local.properties` (git-ignored)
+
+```bash
+cp local.properties.example local.properties
+# Or auto-generate it for the standard SDK path:
+echo "sdk.dir=$HOME/Android/Sdk" > local.properties
+```
+
+> `local.properties` is listed in `.gitignore` so your machine's local path will never be committed to GitHub.
+
+## Building
 
 ```bash
 ./gradlew assembleDebug
