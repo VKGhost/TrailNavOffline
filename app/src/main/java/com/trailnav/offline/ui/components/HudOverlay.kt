@@ -1,6 +1,7 @@
 package com.trailnav.offline.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,13 +9,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddLocationAlt
@@ -31,7 +38,9 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -39,11 +48,19 @@ import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.trailnav.offline.data.gpx.GpxParser
@@ -51,6 +68,7 @@ import com.trailnav.offline.data.model.ActiveDestination
 import com.trailnav.offline.data.model.AppSettings
 import com.trailnav.offline.data.model.ComputedRoute
 import com.trailnav.offline.data.model.TelemetryState
+import com.trailnav.offline.data.nav.AddressSearchResult
 import com.trailnav.offline.data.nav.DestinationGeocoder
 import com.trailnav.offline.ui.FormatUtils
 import com.trailnav.offline.ui.theme.TrailAmber
@@ -71,11 +89,17 @@ fun HudOverlay(
     activeDestination: ActiveDestination?,
     activeRoute: ComputedRoute?,
     isComputingRoute: Boolean,
+    addressResults: List<AddressSearchResult>,
+    isSearchingAddress: Boolean,
     waypointCount: Int,
     followGps: Boolean,
     hasLocationPermission: Boolean,
     onOpenDrawer: () -> Unit,
     onOpenNavigate: () -> Unit,
+    onSearchAddress: (String) -> Unit,
+    onClearAddressResults: () -> Unit,
+    onSetDestination: (name: String, lat: Double, lon: Double, waypointId: Long?) -> Unit,
+    onSaveSearchResultAsWaypoint: (AddressSearchResult) -> Unit,
     onStartDrivingView: () -> Unit,
     onNextWaypoint: () -> Unit,
     onClearDestination: () -> Unit,
@@ -92,6 +116,19 @@ fun HudOverlay(
     val (elevVal, elevUnit) = FormatUtils.formatElevation(telemetry.altitudeMeters, settings.unitSystem)
     val accuracyText = FormatUtils.formatAccuracy(telemetry.accuracyMeters, settings.unitSystem)
     val headingText = FormatUtils.formatHeadingCardinal(telemetry.bearingDegrees)
+
+    var searchQuery by remember { mutableStateOf("") }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    fun submitSearch() {
+        val trimmed = searchQuery.trim()
+        if (trimmed.isNotEmpty()) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+            onSearchAddress(trimmed)
+        }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         // Top HUD telemetry bar
@@ -173,6 +210,164 @@ fun HudOverlay(
                             style = MaterialTheme.typography.labelMedium,
                             color = TrailTextPrimary
                         )
+                    }
+                }
+            }
+
+            // Main-view Address / Lake / Park / Coordinate Search Bar
+            Surface(
+                color = TrailBlack.copy(alpha = 0.88f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.2.dp, TrailBorder)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = "Search",
+                        tint = TrailCyan,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clickable { submitSearch() }
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "Search address, lake, park, or coords...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TrailTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { next ->
+                                searchQuery = next
+                                if (next.isBlank()) {
+                                    onClearAddressResults()
+                                }
+                            },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = TrailTextPrimary),
+                            cursorBrush = SolidColor(TrailCyan),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (isSearchingAddress) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = TrailCyan
+                        )
+                    } else if (searchQuery.isNotEmpty()) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        IconButton(
+                            onClick = { submitSearch() },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Navigation,
+                                contentDescription = "Search Destination",
+                                tint = TrailLime,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                searchQuery = ""
+                                onClearAddressResults()
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Clear Search",
+                                tint = TrailTextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Floating Search Results dropdown directly below the main search bar
+            if (searchQuery.isNotBlank() && addressResults.isNotEmpty()) {
+                Surface(
+                    color = TrailBlack.copy(alpha = 0.94f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.2.dp, TrailCyan.copy(alpha = 0.65f))
+                ) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 250.dp)
+                    ) {
+                        items(addressResults.take(8)) { result ->
+                            val distMeters = GpxParser.haversineMeters(
+                                telemetry.latitude, telemetry.longitude,
+                                result.latitude, result.longitude
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        searchQuery = ""
+                                        onClearAddressResults()
+                                        focusManager.clearFocus(force = true)
+                                        keyboardController?.hide()
+                                        onSetDestination(result.title, result.latitude, result.longitude, null)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Navigation,
+                                    contentDescription = "Navigate",
+                                    tint = TrailLime,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = result.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = TrailTextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${FormatUtils.formatDistance(distMeters, settings.unitSystem)} • ${result.source} • ${result.subtitle}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TrailTextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onSaveSearchResultAsWaypoint(result) },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AddLocationAlt,
+                                        contentDescription = "Save Waypoint",
+                                        tint = TrailAmber,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = TrailBorder.copy(alpha = 0.5f))
+                        }
                     }
                 }
             }

@@ -3,10 +3,12 @@ package com.trailnav.offline.car
 import android.text.SpannableString
 import android.text.Spanned
 import androidx.car.app.CarContext
+import androidx.car.app.CarToast
 import androidx.car.app.Screen
 import androidx.car.app.model.Action
+import androidx.car.app.model.ActionStrip
+import androidx.car.app.model.CarIcon
 import androidx.car.app.model.CarLocation
-import androidx.car.app.model.Distance
 import androidx.car.app.model.DistanceSpan
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.Metadata
@@ -15,12 +17,12 @@ import androidx.car.app.model.PlaceMarker
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
 import androidx.car.app.navigation.model.PlaceListNavigationTemplate
+import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import com.trailnav.offline.R
 import com.trailnav.offline.data.db.WaypointEntity
 import com.trailnav.offline.data.gpx.GpxParser
-import com.trailnav.offline.data.model.UnitSystem
 import com.trailnav.offline.data.repository.TrailRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +33,7 @@ import kotlinx.coroutines.launch
 /**
  * Secondary Android Auto screen using PlaceListNavigationTemplate to display
  * saved local waypoints and trailheads from offline Room storage.
+ * Selecting a waypoint immediately starts turn-by-turn / off-road navigation to it.
  */
 class TrailListScreen(
     carContext: CarContext,
@@ -61,7 +64,7 @@ class TrailListScreen(
         val units = repository.settings.value.unitSystem
 
         val listBuilder = ItemList.Builder()
-            .setNoItemsMessage("No saved waypoints or trailheads yet. Add them in TrailNav on your phone.")
+            .setNoItemsMessage("No saved waypoints yet. Tap Search to enter an address or coordinates.")
 
         // Car templates cap list length (typically 6 items for driving safety)
         waypoints.take(6).forEach { wpt ->
@@ -69,18 +72,7 @@ class TrailListScreen(
                 telemetry.latitude, telemetry.longitude,
                 wpt.latitude, wpt.longitude
             )
-            val carDistance = when (units) {
-                UnitSystem.METRIC -> {
-                    if (distMeters >= 1000.0) {
-                        Distance.create(distMeters / 1000.0, Distance.UNIT_KILOMETERS)
-                    } else {
-                        Distance.create(distMeters, Distance.UNIT_METERS)
-                    }
-                }
-                UnitSystem.IMPERIAL -> {
-                    Distance.create(distMeters / 1609.344, Distance.UNIT_MILES)
-                }
-            }
+            val carDistance = CarNavigationMapper.toCarDistance(distMeters, units)
 
             val subtitle = SpannableString("   • ${wpt.category}").apply {
                 setSpan(DistanceSpan.create(carDistance), 0, 1, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
@@ -97,16 +89,34 @@ class TrailListScreen(
                     .setBrowsable(false)
                     .setMetadata(Metadata.Builder().setPlace(place).build())
                     .setOnClickListener {
-                        surfaceRenderer.focusLocation(wpt.latitude, wpt.longitude, 15.0)
-                        screenManager.pop()
+                        repository.setActiveDestination(wpt.name, wpt.latitude, wpt.longitude, wpt.id)
+                        surfaceRenderer.enterNavigationMode()
+                        CarToast.makeText(carContext, "Navigating to ${wpt.name}", CarToast.LENGTH_SHORT).show()
+                        screenManager.popToRoot()
                     }
                     .build()
             )
         }
 
+        val searchAction = Action.Builder()
+            .setIcon(
+                CarIcon.Builder(IconCompat.createWithResource(carContext, R.drawable.ic_car_search))
+                    .build()
+            )
+            .setTitle(carContext.getString(R.string.car_search))
+            .setOnClickListener {
+                screenManager.push(CarSearchScreen(carContext, repository, surfaceRenderer))
+            }
+            .build()
+
         return PlaceListNavigationTemplate.Builder()
             .setTitle(carContext.getString(R.string.car_trails_title))
             .setHeaderAction(Action.BACK)
+            .setActionStrip(
+                ActionStrip.Builder()
+                    .addAction(searchAction)
+                    .build()
+            )
             .setItemList(listBuilder.build())
             .build()
     }

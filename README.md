@@ -19,13 +19,15 @@ Standalone offline-first Android & Android Auto trail/overland navigation app bu
   - Automatic **off-road dotted-line fallback** with live heading-relative directional pointer arrow when no road route exists or while completely offline.
   - 1-tap switching between **Driving Mode** and 2D North-Up **Overview Mode**.
 - **Destination Search, Degrees & Multi-Waypoint Manager**
-  - Search by **place/lake/park name** or street address (offline saved waypoints + built-in offline lake/park/city index + online Photon/Nominatim).
+  - Always-available **main-view search bar** (on phone/tablet) plus Android Auto **Search screen** (`SearchTemplate`) for addresses, lakes, parks, coordinates, and saved waypoints (offline saved waypoints + built-in offline lake/park/city index + online Photon/Nominatim).
   - 100% offline **Destination Degrees** entry (Decimal, Hemisphere, DDM, and DMS) plus **long-press on map** to navigate or drop pins.
   - Multi-waypoint management: Edit, Category Filter, Visibility toggle, Up/Down route ordering, **Connect Waypoints as Route** with total distance, and GPX 1.1 import/export.
 - **Background Foreground GNSS Recording**
   - `LocationTrackingService` (`foregroundServiceType="location"`) using `FusedLocationProviderClient` with native `LocationManager` fallback, logging tracks to Room SQLite even when the screen sleeps or while projected to Android Auto.
 - **Android Auto Projection (`TrailNavCarAppService`)**
-  - Renders the live offline MapLibre map onto the vehicle head unit via `SurfaceCallback` → `VirtualDisplay` → `Presentation` under `NavigationTemplate` (Zoom `+`/`-`, Recenter, Toggle Track Recording, and `TrailListScreen`).
+  - Renders the live offline MapLibre map onto the vehicle head unit via `SurfaceCallback` → `VirtualDisplay` → `Presentation` under `NavigationTemplate` with full **Android Auto Navigation Mode** (`NavigationManager`, turn-by-turn `RoutingInfo` card, `TravelEstimate` ETA bar, and automatic 3D course-up driving camera whether navigation is started from Auto or the phone).
+  - Driver-readable **SPEED • ELEV • HDG • GNSS** (+ **● REC** badge) HUD bar overlaid safely inside Android Auto's unobscured `visibleArea`.
+  - Direct destination search (`CarSearchScreen`), saved waypoint navigation (`TrailListScreen`), Zoom `+`/`-`, Recenter, Overview/Drive toggle, and GPX Track Recording.
 
 ## Build Targets & ABIs
 

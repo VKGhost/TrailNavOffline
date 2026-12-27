@@ -275,6 +275,8 @@ private fun TrailNavMainScreen(
                     activeDestination = activeDestination,
                     activeRoute = activeRoute,
                     isComputingRoute = isComputingRoute,
+                    addressResults = addressResults,
+                    isSearchingAddress = isSearchingAddress,
                     waypointCount = waypoints.count { it.visible },
                     followGps = followGps,
                     hasLocationPermission = locationGranted,
@@ -285,6 +287,26 @@ private fun TrailNavMainScreen(
                     onOpenNavigate = {
                         controlSheetTab = 1
                         showControlSheet = true
+                    },
+                    onSearchAddress = { query ->
+                        viewModel.searchAddress(query)
+                    },
+                    onClearAddressResults = {
+                        viewModel.clearAddressResults()
+                    },
+                    onSetDestination = { name, lat, lon, wptId ->
+                        followGps = true
+                        viewModel.setDestination(name, lat, lon, wptId)
+                    },
+                    onSaveSearchResultAsWaypoint = { res ->
+                        viewModel.addWaypointAt(
+                            name = res.title,
+                            category = "Destination",
+                            latitude = res.latitude,
+                            longitude = res.longitude,
+                            elevationMeters = null,
+                            description = res.subtitle
+                        )
                     },
                     onStartDrivingView = {
                         followGps = true

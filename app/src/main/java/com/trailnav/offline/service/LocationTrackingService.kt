@@ -64,6 +64,7 @@ class LocationTrackingService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isServiceRunning = true
         repository = (application as TrailNavApp).repository
         locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
         createNotificationChannel()
@@ -124,6 +125,7 @@ class LocationTrackingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        isServiceRunning = false
         stopLocationUpdates()
         serviceScope.cancel()
         super.onDestroy()
@@ -244,7 +246,11 @@ class LocationTrackingService : Service() {
         } else {
             0
         }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to promote LocationTrackingService to foreground: ${e.message}")
+        }
     }
 
     private fun updateNotification(force: Boolean) {
@@ -320,6 +326,9 @@ class LocationTrackingService : Service() {
         private const val CHANNEL_ID = "trailnav_gnss_channel"
         private const val NOTIFICATION_ID = 1042
 
+        @Volatile
+        private var isServiceRunning = false
+
         const val ACTION_START_MONITORING = "com.trailnav.offline.action.START_MONITORING"
         const val ACTION_START_RECORDING = "com.trailnav.offline.action.START_RECORDING"
         const val ACTION_STOP_RECORDING = "com.trailnav.offline.action.STOP_RECORDING"
@@ -343,10 +352,38 @@ class LocationTrackingService : Service() {
         }
 
         private fun dispatchAction(context: Context, action: String) {
-            val intent = Intent(context, LocationTrackingService::class.java).apply {
+            val appContext = context.applicationContext
+            val intent = Intent(appContext, LocationTrackingService::class.java).apply {
                 this.action = action
             }
-            ContextCompat.startForegroundService(context, intent)
+            val started = try {
+                if (isServiceRunning) {
+                    appContext.startService(intent)
+                } else {
+                    ContextCompat.startForegroundService(appContext, intent)
+                }
+                true
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to dispatch $action to LocationTrackingService: ${e.message}")
+                false
+            }
+
+            if (!started) {
+                val repo = (appContext as? TrailNavApp)?.repository ?: return
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    when (action) {
+                        ACTION_START_RECORDING -> repo.startNewRecordingTrack()
+                        ACTION_STOP_RECORDING -> repo.stopRecordingTrack()
+                        ACTION_TOGGLE_RECORDING -> {
+                            if (repo.telemetry.value.isRecording) {
+                                repo.stopRecordingTrack()
+                            } else {
+                                repo.startNewRecordingTrack()
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -8,5 +8,8 @@
     <string name="car_recenter">Recenter</string>
     <string name="car_record">Record</string>
     <string name="car_stop_record">Stop</string>
+    <string name="car_search">Search</string>
+    <string name="car_search_hint">Address, lake, park, or coords</string>
     <string name="car_trails_title">Saved Waypoints &amp; Trailheads</string>
+    <string name="car_exit_nav">Exit</string>
 </resources>

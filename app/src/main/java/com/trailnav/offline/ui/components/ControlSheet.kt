@@ -702,7 +702,7 @@ private fun OfflineMapsTab(
                 )
             }
         } else {
-            items(mapPacks, key = { it.id }) { pack ->
+            items(mapPacks, key = { "installed_pack_${it.id}" }) { pack ->
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = TrailSurfaceElevated,
@@ -841,7 +841,7 @@ private fun OfflineMapsTab(
             Text("Quick Sample Packs (Pause/Resume)", style = MaterialTheme.typography.titleMedium, color = TrailCyan)
         }
 
-        items(RegionalPackCatalog.defaultPacks, key = { it.id }) { pack ->
+        items(RegionalPackCatalog.defaultPacks, key = { "catalog_pack_${it.id}" }) { pack ->
             val state = downloadStates[pack.id]
             DownloadPackCard(
                 pack = pack,
@@ -1288,7 +1288,7 @@ private fun TrailsAndWaypointsTab(
                 )
             }
         } else {
-            items(tracks, key = { it.id }) { track ->
+            items(tracks, key = { "track_${it.id}" }) { track ->
                 val parsedColor = runCatching { Color(android.graphics.Color.parseColor(track.colorHex)) }
                     .getOrDefault(TrailLime)
                 Surface(
@@ -1460,7 +1460,7 @@ private fun TrailsAndWaypointsTab(
                 )
             }
         } else {
-            itemsIndexed(filteredWaypoints, key = { _, w -> w.id }) { index, wpt ->
+            itemsIndexed(filteredWaypoints, key = { _, w -> "wpt_${w.id}" }) { index, wpt ->
                 val dotColor = runCatching {
                     Color(android.graphics.Color.parseColor(MapOverlayRenderer.colorForCategory(wpt.category)))
                 }.getOrDefault(TrailAmber)

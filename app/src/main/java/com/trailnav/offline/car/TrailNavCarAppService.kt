@@ -43,7 +43,7 @@ class TrailNavCarSession : Session() {
             ) == PackageManager.PERMISSION_GRANTED
 
         if (hasLocation) {
-            LocationTrackingService.startMonitoring(carContext)
+            runCatching { LocationTrackingService.startMonitoring(carContext) }
         }
 
         val renderer = CarMapSurfaceRenderer(carContext, repo).also {
