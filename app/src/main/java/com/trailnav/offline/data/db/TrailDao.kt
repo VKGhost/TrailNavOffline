@@ -98,6 +98,9 @@ interface TrailDao {
     @Query("SELECT * FROM offline_map_packs ORDER BY addedAtMillis DESC")
     fun observeMapPacks(): Flow<List<OfflineMapPackEntity>>
 
+    @Query("SELECT * FROM offline_map_packs WHERE isActive = 1 ORDER BY addedAtMillis ASC")
+    fun observeActiveMapPacks(): Flow<List<OfflineMapPackEntity>>
+
     @Query("SELECT * FROM offline_map_packs WHERE isActive = 1 LIMIT 1")
     fun observeActiveMapPack(): Flow<OfflineMapPackEntity?>
 
@@ -112,6 +115,9 @@ interface TrailDao {
 
     @Query("UPDATE offline_map_packs SET isActive = 0")
     suspend fun clearActiveMapPack()
+
+    @Query("UPDATE offline_map_packs SET isActive = 1")
+    suspend fun markAllMapPacksActive()
 
     @Query("UPDATE offline_map_packs SET isActive = 1 WHERE id = :packId")
     suspend fun markMapPackActive(packId: Long)

@@ -129,8 +129,7 @@ fun ControlSheetContent(
     waypoints: List<WaypointEntity>,
     onPickSafFolder: () -> Unit,
     onPickMapFile: () -> Unit,
-    onSelectMapPack: (OfflineMapPackEntity) -> Unit,
-    onClearMapPack: () -> Unit,
+    onFocusMapPack: (OfflineMapPackEntity) -> Unit,
     onDeleteMapPack: (OfflineMapPackEntity) -> Unit,
     onStartOrResumeDownload: (RegionalPackItem) -> Unit,
     onStartOrResumeRegionDownload: (RegionSubdivision, RegionDetailLevel) -> Unit,
@@ -194,8 +193,7 @@ fun ControlSheetContent(
                 downloadStates = downloadStates,
                 onPickSafFolder = onPickSafFolder,
                 onPickMapFile = onPickMapFile,
-                onSelectMapPack = onSelectMapPack,
-                onClearMapPack = onClearMapPack,
+                onFocusMapPack = onFocusMapPack,
                 onDeleteMapPack = onDeleteMapPack,
                 onStartOrResumeDownload = onStartOrResumeDownload,
                 onStartOrResumeRegionDownload = onStartOrResumeRegionDownload,
@@ -623,8 +621,7 @@ private fun OfflineMapsTab(
     downloadStates: Map<String, PackDownloadState>,
     onPickSafFolder: () -> Unit,
     onPickMapFile: () -> Unit,
-    onSelectMapPack: (OfflineMapPackEntity) -> Unit,
-    onClearMapPack: () -> Unit,
+    onFocusMapPack: (OfflineMapPackEntity) -> Unit,
     onDeleteMapPack: (OfflineMapPackEntity) -> Unit,
     onStartOrResumeDownload: (RegionalPackItem) -> Unit,
     onStartOrResumeRegionDownload: (RegionSubdivision, RegionDetailLevel) -> Unit,
@@ -679,16 +676,14 @@ private fun OfflineMapsTab(
         }
 
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Installed Offline Maps (${mapPacks.size})", style = MaterialTheme.typography.titleMedium)
-                if (mapPacks.any { it.isActive }) {
-                    OutlinedButton(onClick = onClearMapPack) {
-                        Text("Use Offline Grid")
-                    }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Merged Offline Maps (${mapPacks.size})", style = MaterialTheme.typography.titleMedium)
+                if (mapPacks.isNotEmpty()) {
+                    Text(
+                        "All installed maps are active and seamlessly merged together. Tap any map to jump to its region.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TrailLime
+                    )
                 }
             }
         }
@@ -707,12 +702,12 @@ private fun OfflineMapsTab(
                     shape = RoundedCornerShape(12.dp),
                     color = TrailSurfaceElevated,
                     border = BorderStroke(
-                        width = if (pack.isActive) 2.dp else 1.dp,
-                        color = if (pack.isActive) TrailLime else TrailBorder
+                        width = 1.5.dp,
+                        color = TrailLime.copy(alpha = 0.75f)
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onSelectMapPack(pack) }
+                        .clickable { onFocusMapPack(pack) }
                 ) {
                     Row(
                         modifier = Modifier.padding(12.dp),
@@ -722,10 +717,9 @@ private fun OfflineMapsTab(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(pack.name, style = MaterialTheme.typography.titleMedium, color = TrailTextPrimary)
                             Text(
-                                "${pack.format} • ${FormatUtils.formatBytes(pack.sizeBytes)} • z${pack.minZoom}-${pack.maxZoom}" +
-                                    if (pack.isActive) " • ACTIVE" else "",
+                                "${pack.format} • ${FormatUtils.formatBytes(pack.sizeBytes)} • z${pack.minZoom}-${pack.maxZoom} • ACTIVE & MERGED",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (pack.isActive) TrailLime else TrailTextSecondary
+                                color = TrailLime
                             )
                         }
                         IconButton(onClick = { onDeleteMapPack(pack) }) {
@@ -752,7 +746,7 @@ private fun OfflineMapsTab(
                         color = TrailLime
                     )
                     Text(
-                        "Small backcountry paths, logging tracks, footpaths & creeks appear at z12–z14. Downloads a 28 km radius and merges directly into your active map!",
+                        "Small backcountry paths, logging tracks, footpaths & creeks appear at z12–z14. Downloads a 28 km radius and merges seamlessly on top of your offline maps!",
                         style = MaterialTheme.typography.labelSmall,
                         color = TrailTextSecondary
                     )

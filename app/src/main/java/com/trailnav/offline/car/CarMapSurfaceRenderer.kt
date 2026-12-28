@@ -299,10 +299,10 @@ class CarMapSurfaceRenderer(
             launch {
                 combine(
                     repository.settings,
-                    repository.activeMapPack,
+                    repository.activeMapPacks,
                     repository.styleRevision
-                ) { settings, pack, rev ->
-                    MapStyleBuilder.buildStyleJson(settings.mapStylePreset, pack, repository.mbTilesServer, rev)
+                ) { settings, packs, rev ->
+                    MapStyleBuilder.buildStyleJson(settings.mapStylePreset, packs, repository.mbTilesServer, rev)
                 }.collect { json ->
                     if (json != appliedStyleJson) {
                         appliedStyleJson = json

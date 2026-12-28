@@ -373,9 +373,7 @@ class OfflineMapManager(private val context: Context) {
         centerLat: Double,
         centerLon: Double,
         radiusKm: Double,
-        mergeTargetPack: OfflineMapPackEntity?,
-        onBeforeMerge: () -> Unit,
-        onCompleted: suspend (OfflineMapPackEntity, Boolean) -> Unit
+        onCompleted: suspend (OfflineMapPackEntity) -> Unit
     ) {
         if (activeJobs[packId]?.isActive == true) return
 
@@ -387,10 +385,7 @@ class OfflineMapManager(private val context: Context) {
                 centerLon = centerLon,
                 radiusKm = radiusKm
             )
-            val willMerge = mergeTargetPack != null &&
-                mergeTargetPack.format.equals("MBTILES", ignoreCase = true) &&
-                File(mergeTargetPack.localFilePath).exists()
-            val minZoom = if (willMerge) (mergeTargetPack!!.maxZoom + 1).coerceIn(12, 14) else 0
+            val minZoom = 0
             val requestedMaxZoom = 14
 
             val safeBase = packId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
@@ -430,64 +425,26 @@ class OfflineMapManager(private val context: Context) {
                     )
                 }
 
-                if (willMerge && mergeTargetPack != null) {
-                    updateDownloadState(
-                        packId,
-                        PackDownloadState(
-                            packId = packId,
-                            status = DownloadStatus.DOWNLOADING,
-                            bytesDownloaded = result.outputFile.length(),
-                            totalBytes = result.outputFile.length(),
-                            detailLabel = "Merging z$minZoom-z${result.effectiveMaxZoom} trails into ${mergeTargetPack.name}..."
-                        )
-                    )
-                    onBeforeMerge()
-                    val targetFile = File(mergeTargetPack.localFilePath)
-                    PmTilesRegionExtractor.mergeMbTilesInto(
-                        sourceMbTiles = result.outputFile,
-                        targetMbTiles = targetFile,
-                        newMaxZoom = result.effectiveMaxZoom
-                    )
-                    result.outputFile.delete()
+                val entity = buildPackEntity(
+                    file = result.outputFile,
+                    format = "MBTILES",
+                    sourceUri = "protomaps://trail/$packId",
+                    displayName = "$label Trails (z0-${result.effectiveMaxZoom})",
+                    fallbackCenterLat = centerLat,
+                    fallbackCenterLon = centerLon
+                )
+                onCompleted(entity)
 
-                    val updatedEntity = mergeTargetPack.copy(
-                        sizeBytes = targetFile.length(),
-                        maxZoom = maxOf(mergeTargetPack.maxZoom, result.effectiveMaxZoom)
+                updateDownloadState(
+                    packId,
+                    PackDownloadState(
+                        packId = packId,
+                        status = DownloadStatus.COMPLETED,
+                        bytesDownloaded = result.outputFile.length(),
+                        totalBytes = result.outputFile.length(),
+                        detailLabel = "Merged ${result.tileCount} z0-z${result.effectiveMaxZoom} trail tiles"
                     )
-                    onCompleted(updatedEntity, true)
-
-                    updateDownloadState(
-                        packId,
-                        PackDownloadState(
-                            packId = packId,
-                            status = DownloadStatus.COMPLETED,
-                            bytesDownloaded = targetFile.length(),
-                            totalBytes = targetFile.length(),
-                            detailLabel = "Merged ${result.tileCount} z$minZoom-z${result.effectiveMaxZoom} trail tiles"
-                        )
-                    )
-                } else {
-                    val entity = buildPackEntity(
-                        file = result.outputFile,
-                        format = "MBTILES",
-                        sourceUri = "protomaps://trail/$packId",
-                        displayName = "$label Trails (z0-${result.effectiveMaxZoom})",
-                        fallbackCenterLat = centerLat,
-                        fallbackCenterLon = centerLon
-                    )
-                    onCompleted(entity, false)
-
-                    updateDownloadState(
-                        packId,
-                        PackDownloadState(
-                            packId = packId,
-                            status = DownloadStatus.COMPLETED,
-                            bytesDownloaded = result.outputFile.length(),
-                            totalBytes = result.outputFile.length(),
-                            detailLabel = "${result.tileCount} tiles • z0-z${result.effectiveMaxZoom}"
-                        )
-                    )
-                }
+                )
             } catch (_: CancellationException) {
                 updateDownloadState(
                     packId,
@@ -541,6 +498,54 @@ class OfflineMapManager(private val context: Context) {
         _downloads.update { it - packId }
     }
 
+    fun scanLocalMapsDirectory(): List<OfflineMapPackEntity> {
+        val files = mapsDirectory.listFiles().orEmpty()
+        val discovered = mutableListOf<OfflineMapPackEntity>()
+        for (file in files) {
+            if (!file.isFile || file.length() <= 0L) continue
+            val lower = file.name.lowercase(Locale.US)
+            val format = when {
+                lower.endsWith(".mbtiles") -> "MBTILES"
+                lower.endsWith(".pmtiles") -> "PMTILES"
+                else -> continue
+            }
+            val friendlyName = deriveFriendlyPackName(file, format)
+            discovered.add(
+                buildPackEntity(
+                    file = file,
+                    format = format,
+                    sourceUri = "local://${file.name}",
+                    displayName = friendlyName
+                )
+            )
+        }
+        return discovered
+    }
+
+    private fun deriveFriendlyPackName(file: File, format: String): String {
+        if (format == "MBTILES") {
+            val metaName = runCatching {
+                android.database.sqlite.SQLiteDatabase.openDatabase(
+                    file.absolutePath,
+                    null,
+                    android.database.sqlite.SQLiteDatabase.OPEN_READONLY or
+                        android.database.sqlite.SQLiteDatabase.NO_LOCALIZED_COLLATORS
+                ).use { db ->
+                    db.rawQuery("SELECT value FROM metadata WHERE name = 'name' LIMIT 1", null).use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    }
+                }
+            }.getOrNull()
+            if (!metaName.isNullOrBlank()) {
+                val meta = MbTilesLocalServer.inspectMetadata(file.absolutePath)
+                return "$metaName z${meta.minZoom}-${meta.maxZoom}"
+            }
+        }
+        return file.nameWithoutExtension
+            .replace('_', ' ')
+            .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }
+    }
+
     private fun buildPackEntity(
         file: File,
         format: String,
@@ -549,8 +554,13 @@ class OfflineMapManager(private val context: Context) {
         fallbackCenterLat: Double? = null,
         fallbackCenterLon: Double? = null
     ): OfflineMapPackEntity {
-        val meta = if (format == "MBTILES") {
+        val mbMeta = if (format == "MBTILES") {
             MbTilesLocalServer.inspectMetadata(file.absolutePath)
+        } else {
+            null
+        }
+        val pmHeader = if (format == "PMTILES") {
+            PmTilesRegionExtractor.inspectLocalPmTiles(file.absolutePath)
         } else {
             null
         }
@@ -560,11 +570,11 @@ class OfflineMapManager(private val context: Context) {
             localFilePath = file.absolutePath,
             sourceUri = sourceUri,
             sizeBytes = file.length(),
-            minZoom = meta?.minZoom ?: 0,
-            maxZoom = meta?.maxZoom ?: 15,
-            centerLat = meta?.centerLat ?: fallbackCenterLat,
-            centerLon = meta?.centerLon ?: fallbackCenterLon,
-            isActive = false
+            minZoom = mbMeta?.minZoom ?: pmHeader?.minZoom ?: 0,
+            maxZoom = mbMeta?.maxZoom ?: pmHeader?.maxZoom ?: 15,
+            centerLat = mbMeta?.centerLat ?: fallbackCenterLat,
+            centerLon = mbMeta?.centerLon ?: fallbackCenterLon,
+            isActive = true
         )
     }
 

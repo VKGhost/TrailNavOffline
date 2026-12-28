@@ -76,19 +76,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val mapPacks: StateFlow<List<OfflineMapPackEntity>> = repo.mapPacks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val activeMapPack: StateFlow<OfflineMapPackEntity?> = repo.activeMapPack
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val activeMapPacks: StateFlow<List<OfflineMapPackEntity>> = repo.activeMapPacks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val mapStyleJson: StateFlow<String> = combine(
         repo.settings,
-        repo.activeMapPack,
+        repo.activeMapPacks,
         repo.styleRevision
-    ) { s, pack, rev ->
-        MapStyleBuilder.buildStyleJson(s.mapStylePreset, pack, repo.mbTilesServer, rev)
+    ) { s, packs, rev ->
+        MapStyleBuilder.buildStyleJson(s.mapStylePreset, packs, repo.mbTilesServer, rev)
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
-        MapStyleBuilder.buildStyleJson(repo.settings.value.mapStylePreset, null, repo.mbTilesServer)
+        MapStyleBuilder.buildStyleJson(repo.settings.value.mapStylePreset, emptyList(), repo.mbTilesServer)
     )
 
     fun toggleRecording() {
@@ -128,12 +128,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun selectMapPack(pack: OfflineMapPackEntity) {
-        viewModelScope.launch { repo.selectMapPack(pack) }
-    }
-
-    fun clearActiveMapPack() {
-        viewModelScope.launch { repo.clearActiveMapPack() }
+    fun focusMapPack(pack: OfflineMapPackEntity) {
+        viewModelScope.launch { repo.focusMapPack(pack) }
     }
 
     fun deleteMapPack(pack: OfflineMapPackEntity) {

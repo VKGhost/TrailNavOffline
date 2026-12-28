@@ -15,8 +15,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
-    <!-- Android Auto Car App Library permissions -->
-    <uses-permission android:name="androidx.car.app.MAP_TEMPLATES" />
+    <!-- Android Auto Car App Library Navigation permissions (matches Play Store navigation apps) -->
     <uses-permission android:name="androidx.car.app.NAVIGATION_TEMPLATES" />
     <uses-permission android:name="androidx.car.app.ACCESS_SURFACE" />
 
@@ -62,6 +61,7 @@
         <service
             android:name=".car.TrailNavCarAppService"
             android:exported="true"
+            android:icon="@drawable/ic_launcher_trailnav"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="androidx.car.app.CarAppService" />
@@ -73,7 +73,8 @@
         <service
             android:name=".service.LocationTrackingService"
             android:exported="false"
-            android:foregroundServiceType="location" />
+            android:foregroundServiceType="location"
+            android:stopWithTask="true" />
 
     </application>
 

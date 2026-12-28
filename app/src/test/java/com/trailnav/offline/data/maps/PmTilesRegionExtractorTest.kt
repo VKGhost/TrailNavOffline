@@ -1,18 +1,22 @@
 package com.trailnav.offline.data.maps
 
+import com.trailnav.offline.data.db.OfflineMapPackEntity
 import com.trailnav.offline.data.model.ActiveDestination
+import com.trailnav.offline.data.model.MapStylePreset
 import com.trailnav.offline.data.model.RegionCatalog
 import com.trailnav.offline.data.model.TelemetryState
 import com.trailnav.offline.data.nav.DestinationGeocoder
 import com.trailnav.offline.data.nav.NavigationGuidance
 import com.trailnav.offline.data.nav.RouteEngine
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.zip.GZIPInputStream
@@ -115,6 +119,97 @@ class PmTilesRegionExtractorTest {
         assertNotNull(liveDirect)
         assertFalse(liveDirect!!.isRoadRoute)
         assertTrue(liveDirect.relativeBearingDegrees in 0f..360f)
+    }
+
+    @Test
+    fun tileBoundsIntersectionSeparatesOntarioAndQuebecCorrectly() {
+        val ontario = doubleArrayOf(-95.16, 41.67, -74.32, 56.86)
+        val quebec = doubleArrayOf(-79.76, 44.99, -57.10, 62.59)
+
+        // z=11 tiles: Toronto (572, 755), Ottawa (593, 733), Montreal (605, 732)
+        assertTrue(MbTilesLocalServer.tileIntersectsBounds(11, 572, 755, ontario))
+        assertFalse(MbTilesLocalServer.tileIntersectsBounds(11, 572, 755, quebec))
+
+        assertTrue(MbTilesLocalServer.tileIntersectsBounds(11, 593, 733, ontario))
+        assertTrue(MbTilesLocalServer.tileIntersectsBounds(11, 593, 733, quebec))
+
+        assertFalse(MbTilesLocalServer.tileIntersectsBounds(11, 605, 732, ontario))
+        assertTrue(MbTilesLocalServer.tileIntersectsBounds(11, 605, 732, quebec))
+    }
+
+    @Test
+    fun mapStyleBuilderStacksMultiplePacksBottomToTopWithUniqueIds() {
+        val tempDir = File(System.getProperty("java.io.tmpdir"), "trailnav_style_test_${System.nanoTime()}")
+        tempDir.mkdirs()
+        try {
+            fun writeFakePmTiles(name: String, minZoom: Int, maxZoom: Int): File {
+                val bytes = ByteArray(127)
+                "PMTiles".toByteArray(Charsets.US_ASCII).copyInto(bytes, 0)
+                bytes[7] = 3
+                bytes[100] = minZoom.toByte()
+                bytes[101] = maxZoom.toByte()
+                return File(tempDir, name).apply { writeBytes(bytes) }
+            }
+
+            val worldFile = writeFakePmTiles("world.pmtiles", 0, 6)
+            val regionFile = writeFakePmTiles("ontario.pmtiles", 0, 14)
+
+            val worldPack = OfflineMapPackEntity(
+                id = 10L,
+                name = "World Overview",
+                format = "PMTILES",
+                localFilePath = worldFile.absolutePath,
+                maxZoom = 15, // intentionally stale DB value; header says z6
+                isActive = true,
+                addedAtMillis = 2000L
+            )
+            val regionPack = OfflineMapPackEntity(
+                id = 20L,
+                name = "Ontario",
+                format = "PMTILES",
+                localFilePath = regionFile.absolutePath,
+                maxZoom = 14,
+                isActive = true,
+                addedAtMillis = 1000L
+            )
+
+            val server = MbTilesLocalServer()
+            try {
+                val json = MapStyleBuilder.buildStyleJson(
+                    preset = MapStylePreset.DARK,
+                    activePacks = listOf(regionPack, worldPack),
+                    mbTilesServer = server,
+                    revision = 1
+                )
+                val root = JSONObject(json)
+                val sources = root.getJSONObject("sources")
+                assertTrue(sources.has("offline-pack-10"))
+                assertTrue(sources.has("offline-pack-20"))
+
+                val layers = root.getJSONArray("layers")
+                val ids = mutableListOf<String>()
+                var worldEarthIdx = -1
+                var regionEarthIdx = -1
+                var regionEarthOpacity = 0.0
+                for (i in 0 until layers.length()) {
+                    val lyr = layers.getJSONObject(i)
+                    val id = lyr.getString("id")
+                    ids.add(id)
+                    if (id == "p10-pm-earth") worldEarthIdx = i
+                    if (id == "p20-pm-earth") {
+                        regionEarthIdx = i
+                        regionEarthOpacity = lyr.getJSONObject("paint").getDouble("fill-opacity")
+                    }
+                }
+                assertEquals("Every layer ID must be unique", ids.size, ids.toSet().size)
+                assertTrue("World z6 pack must render underneath region z14 pack", worldEarthIdx in 0 until regionEarthIdx)
+                assertEquals(1.0, regionEarthOpacity, 0.001)
+            } finally {
+                server.shutdown()
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 
     @Test

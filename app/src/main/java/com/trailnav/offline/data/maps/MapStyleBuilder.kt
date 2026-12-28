@@ -4,16 +4,16 @@ import com.trailnav.offline.data.db.OfflineMapPackEntity
 import com.trailnav.offline.data.model.MapStylePreset
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 /**
  * Generates self-contained offline MapLibre Style JSON v8 documents for Topo, Dark,
- * and High-Contrast Trail modes. Supports local .pmtiles (via MapLibre native pmtiles://)
- * and local .mbtiles (via MbTilesLocalServer loopback URL), with a clean offline grid
- * fallback when no map pack is currently selected.
+ * and High-Contrast Trail modes. Stacks ALL installed local .pmtiles (via MapLibre native
+ * pmtiles://) and local .mbtiles (via MbTilesLocalServer loopback URL) simultaneously so
+ * neighboring provinces/regions are seamlessly glued and merged with zero manual switching.
  */
 object MapStyleBuilder {
 
-    private const val TILE_SOURCE_ID = "offline-tiles"
     private const val GRID_SOURCE_ID = "offline-grid"
 
     private data class Palette(
@@ -74,7 +74,7 @@ object MapStyleBuilder {
 
     fun buildStyleJson(
         preset: MapStylePreset,
-        activePack: OfflineMapPackEntity?,
+        activePacks: List<OfflineMapPackEntity>,
         mbTilesServer: MbTilesLocalServer,
         revision: Int = 0
     ): String {
@@ -115,70 +115,90 @@ object MapStyleBuilder {
             }
         )
 
-        if (activePack != null) {
-            when (activePack.format.uppercase()) {
+        val existingPacks = activePacks.filter { File(it.localFilePath).exists() }
+        val registeredMbTiles = mbTilesServer.syncPacks(existingPacks, revision)
+
+        // Sort bottom-to-top: lowest detail / world overview packs at the bottom, highest zoom / newest on top
+        val sortedPacks = existingPacks
+            .map { pack ->
+                val effectiveMaxZoom = when (pack.format.uppercase()) {
+                    "MBTILES" -> registeredMbTiles[pack.id]?.metadata?.maxZoom ?: pack.maxZoom
+                    "PMTILES" -> PmTilesRegionExtractor.inspectLocalPmTiles(pack.localFilePath)?.maxZoom ?: pack.maxZoom
+                    else -> pack.maxZoom
+                }
+                pack to effectiveMaxZoom
+            }
+            .sortedWith(
+                compareBy<Pair<OfflineMapPackEntity, Int>> { it.second }
+                    .thenBy { it.first.addedAtMillis }
+                    .thenBy { it.first.id }
+            )
+
+        for ((pack, _) in sortedPacks) {
+            val sourceId = "offline-pack-${pack.id}"
+            val layerPrefix = "p${pack.id}-"
+            when (pack.format.uppercase()) {
                 "PMTILES" -> {
-                    val pmtilesUrl = "pmtiles://file://${activePack.localFilePath}"
+                    val pmtilesUrl = "pmtiles://file://${pack.localFilePath}"
                     sources.put(
-                        TILE_SOURCE_ID,
+                        sourceId,
                         JSONObject().apply {
                             put("type", "vector")
                             put("url", pmtilesUrl)
                         }
                     )
-                    appendVectorLayers(layers, palette)
+                    appendVectorLayers(layers, sourceId, layerPrefix, palette)
                 }
                 "MBTILES" -> {
-                    val meta = try {
-                        mbTilesServer.openMbTiles(activePack.localFilePath)
-                    } catch (_: Exception) {
-                        null
+                    val reg = registeredMbTiles[pack.id] ?: continue
+                    val meta = reg.metadata
+                    val boundsArray = meta.bounds?.let { b ->
+                        JSONArray().put(b[0]).put(b[1]).put(b[2]).put(b[3])
                     }
-                    if (meta != null) {
-                        val templateUrl = mbTilesServer.getTileUrlTemplate() + if (revision > 0) "?v=$revision" else ""
-                        if (meta.isRaster) {
-                            sources.put(
-                                TILE_SOURCE_ID,
-                                JSONObject().apply {
-                                    put("type", "raster")
-                                    put("tiles", JSONArray().put(templateUrl))
-                                    put("tileSize", 256)
-                                    put("minzoom", meta.minZoom)
-                                    put("maxzoom", meta.maxZoom)
-                                }
-                            )
-                            layers.put(
-                                JSONObject().apply {
-                                    put("id", "mbtiles-raster")
-                                    put("type", "raster")
-                                    put("source", TILE_SOURCE_ID)
-                                    put(
-                                        "paint",
-                                        JSONObject().apply {
-                                            put(
-                                                "raster-brightness-max",
-                                                if (preset == MapStylePreset.DARK) 0.72 else 1.0
-                                            )
-                                            put(
-                                                "raster-contrast",
-                                                if (preset == MapStylePreset.HIGH_CONTRAST_TRAIL) 0.35 else 0.05
-                                            )
-                                        }
-                                    )
-                                }
-                            )
-                        } else {
-                            sources.put(
-                                TILE_SOURCE_ID,
-                                JSONObject().apply {
-                                    put("type", "vector")
-                                    put("tiles", JSONArray().put(templateUrl))
-                                    put("minzoom", meta.minZoom)
-                                    put("maxzoom", meta.maxZoom)
-                                }
-                            )
-                            appendVectorLayers(layers, palette)
-                        }
+                    if (meta.isRaster) {
+                        sources.put(
+                            sourceId,
+                            JSONObject().apply {
+                                put("type", "raster")
+                                put("tiles", JSONArray().put(reg.tileUrlTemplate))
+                                put("tileSize", 256)
+                                put("minzoom", meta.minZoom)
+                                put("maxzoom", meta.maxZoom)
+                                if (boundsArray != null) put("bounds", boundsArray)
+                            }
+                        )
+                        layers.put(
+                            JSONObject().apply {
+                                put("id", "${layerPrefix}mbtiles-raster")
+                                put("type", "raster")
+                                put("source", sourceId)
+                                put(
+                                    "paint",
+                                    JSONObject().apply {
+                                        put(
+                                            "raster-brightness-max",
+                                            if (preset == MapStylePreset.DARK) 0.72 else 1.0
+                                        )
+                                        put(
+                                            "raster-contrast",
+                                            if (preset == MapStylePreset.HIGH_CONTRAST_TRAIL) 0.35 else 0.05
+                                        )
+                                    }
+                                )
+                            }
+                        )
+                    } else {
+                        sources.put(
+                            sourceId,
+                            JSONObject().apply {
+                                put("type", "vector")
+                                put("tiles", JSONArray().put(reg.tileUrlTemplate))
+                                put("minzoom", meta.minZoom)
+                                put("maxzoom", meta.maxZoom)
+                                if (boundsArray != null) put("bounds", boundsArray)
+                            }
+                        )
+                        appendVectorLayers(layers, sourceId, layerPrefix, palette)
                     }
                 }
             }
@@ -193,31 +213,36 @@ object MapStyleBuilder {
      * Adds clean vector layers matching OpenMapTiles, Protomaps, and MapLibre World schemas
      * (MapLibre safely ignores source-layers that do not exist in a given archive).
      */
-    private fun appendVectorLayers(layers: JSONArray, palette: Palette) {
+    private fun appendVectorLayers(
+        layers: JSONArray,
+        sourceId: String,
+        layerPrefix: String,
+        palette: Palette
+    ) {
         // World overview countries & coastlines (MapLibre demotiles world.pmtiles)
         layers.put(
             JSONObject().apply {
-                put("id", "world-countries-fill")
+                put("id", "${layerPrefix}world-countries-fill")
                 put("type", "fill")
-                put("source", TILE_SOURCE_ID)
+                put("source", sourceId)
                 put("source-layer", "countries")
                 put("paint", JSONObject().put("fill-color", palette.landuse).put("fill-opacity", 0.9))
             }
         )
         layers.put(
             JSONObject().apply {
-                put("id", "world-countries-outline")
+                put("id", "${layerPrefix}world-countries-outline")
                 put("type", "line")
-                put("source", TILE_SOURCE_ID)
+                put("source", sourceId)
                 put("source-layer", "countries")
                 put("paint", JSONObject().put("line-color", palette.roadMajor).put("line-width", 1.2))
             }
         )
         layers.put(
             JSONObject().apply {
-                put("id", "world-geolines")
+                put("id", "${layerPrefix}world-geolines")
                 put("type", "line")
-                put("source", TILE_SOURCE_ID)
+                put("source", sourceId)
                 put("source-layer", "geolines")
                 put(
                     "paint",
@@ -230,18 +255,28 @@ object MapStyleBuilder {
             }
         )
 
+        // Protomaps opaque land base (masks lower-zoom packs cleanly along overlapping border tiles)
+        layers.put(
+            JSONObject().apply {
+                put("id", "${layerPrefix}pm-earth")
+                put("type", "fill")
+                put("source", sourceId)
+                put("source-layer", "earth")
+                put("paint", JSONObject().put("fill-color", palette.landuse).put("fill-opacity", 1.0))
+            }
+        )
+
         // Landcover / parks (OpenMapTiles + Protomaps)
         for ((id, sourceLayer, color) in listOf(
-            Triple("omt-landcover", "landcover", palette.landuse),
-            Triple("omt-park", "park", palette.park),
-            Triple("pm-landuse", "landuse", palette.park),
-            Triple("pm-earth", "earth", palette.landuse)
+            Triple("${layerPrefix}omt-landcover", "landcover", palette.landuse),
+            Triple("${layerPrefix}omt-park", "park", palette.park),
+            Triple("${layerPrefix}pm-landuse", "landuse", palette.park)
         )) {
             layers.put(
                 JSONObject().apply {
                     put("id", id)
                     put("type", "fill")
-                    put("source", TILE_SOURCE_ID)
+                    put("source", sourceId)
                     put("source-layer", sourceLayer)
                     put("paint", JSONObject().put("fill-color", color).put("fill-opacity", 0.65))
                 }
@@ -251,9 +286,9 @@ object MapStyleBuilder {
         // Water polygons & waterways (including Protomaps v4 LineString rivers/streams in "water" layer)
         layers.put(
             JSONObject().apply {
-                put("id", "water-fill")
+                put("id", "${layerPrefix}water-fill")
                 put("type", "fill")
-                put("source", TILE_SOURCE_ID)
+                put("source", sourceId)
                 put("source-layer", "water")
                 put("filter", JSONArray().put("==").put("\$type").put("Polygon"))
                 put("paint", JSONObject().put("fill-color", palette.water))
@@ -261,9 +296,9 @@ object MapStyleBuilder {
         )
         layers.put(
             JSONObject().apply {
-                put("id", "pm-water-streams")
+                put("id", "${layerPrefix}pm-water-streams")
                 put("type", "line")
-                put("source", TILE_SOURCE_ID)
+                put("source", sourceId)
                 put("source-layer", "water")
                 put("filter", JSONArray().put("==").put("\$type").put("LineString"))
                 put("paint", JSONObject().put("line-color", palette.water).put("line-width", 1.8))
@@ -271,21 +306,21 @@ object MapStyleBuilder {
         )
         layers.put(
             JSONObject().apply {
-                put("id", "waterway-line")
+                put("id", "${layerPrefix}waterway-line")
                 put("type", "line")
-                put("source", TILE_SOURCE_ID)
+                put("source", sourceId)
                 put("source-layer", "waterway")
                 put("paint", JSONObject().put("line-color", palette.water).put("line-width", 1.8))
             }
         )
 
         // Buildings
-        for ((id, sl) in listOf("omt-building" to "building", "pm-buildings" to "buildings")) {
+        for ((id, sl) in listOf("${layerPrefix}omt-building" to "building", "${layerPrefix}pm-buildings" to "buildings")) {
             layers.put(
                 JSONObject().apply {
                     put("id", id)
                     put("type", "fill")
-                    put("source", TILE_SOURCE_ID)
+                    put("source", sourceId)
                     put("source-layer", sl)
                     put("minzoom", 13)
                     put("paint", JSONObject().put("fill-color", palette.building).put("fill-opacity", 0.75))
@@ -296,21 +331,21 @@ object MapStyleBuilder {
         // Contours (if present in topo vector packs)
         layers.put(
             JSONObject().apply {
-                put("id", "topo-contour")
+                put("id", "${layerPrefix}topo-contour")
                 put("type", "line")
-                put("source", TILE_SOURCE_ID)
+                put("source", sourceId)
                 put("source-layer", "contour")
                 put("paint", JSONObject().put("line-color", palette.contour).put("line-width", 0.9))
             }
         )
 
         // Boundaries
-        for ((id, sl) in listOf("omt-boundary" to "boundary", "pm-boundaries" to "boundaries")) {
+        for ((id, sl) in listOf("${layerPrefix}omt-boundary" to "boundary", "${layerPrefix}pm-boundaries" to "boundaries")) {
             layers.put(
                 JSONObject().apply {
                     put("id", id)
                     put("type", "line")
-                    put("source", TILE_SOURCE_ID)
+                    put("source", sourceId)
                     put("source-layer", sl)
                     put(
                         "paint",
@@ -328,9 +363,9 @@ object MapStyleBuilder {
         for ((prefix, sl) in listOf("omt" to "transportation", "pm" to "roads")) {
             layers.put(
                 JSONObject().apply {
-                    put("id", "$prefix-roads-minor")
+                    put("id", "${layerPrefix}$prefix-roads-minor")
                     put("type", "line")
-                    put("source", TILE_SOURCE_ID)
+                    put("source", sourceId)
                     put("source-layer", sl)
                     put(
                         "paint",
@@ -343,9 +378,9 @@ object MapStyleBuilder {
             )
             layers.put(
                 JSONObject().apply {
-                    put("id", "$prefix-roads-major")
+                    put("id", "${layerPrefix}$prefix-roads-major")
                     put("type", "line")
-                    put("source", TILE_SOURCE_ID)
+                    put("source", sourceId)
                     put("source-layer", sl)
                     put(
                         "filter",
@@ -378,9 +413,9 @@ object MapStyleBuilder {
             )
             layers.put(
                 JSONObject().apply {
-                    put("id", "$prefix-trails-casing")
+                    put("id", "${layerPrefix}$prefix-trails-casing")
                     put("type", "line")
-                    put("source", TILE_SOURCE_ID)
+                    put("source", sourceId)
                     put("source-layer", sl)
                     put(
                         "filter",
@@ -427,9 +462,9 @@ object MapStyleBuilder {
             )
             layers.put(
                 JSONObject().apply {
-                    put("id", "$prefix-trails")
+                    put("id", "${layerPrefix}$prefix-trails")
                     put("type", "line")
-                    put("source", TILE_SOURCE_ID)
+                    put("source", sourceId)
                     put("source-layer", sl)
                     put(
                         "filter",
@@ -475,14 +510,19 @@ object MapStyleBuilder {
             )
         }
 
-        appendLabelLayers(layers, palette)
+        appendLabelLayers(layers, sourceId, layerPrefix, palette)
     }
 
     /**
      * Renders crisp offline city/town/village names and regular road/highway names using
      * bundled NotoSans SDF glyphs. Trails/paths are deliberately left unlabeled.
      */
-    private fun appendLabelLayers(layers: JSONArray, palette: Palette) {
+    private fun appendLabelLayers(
+        layers: JSONArray,
+        sourceId: String,
+        layerPrefix: String,
+        palette: Palette
+    ) {
         val textPrimary = "#F5F8FA"
         val textRoad = "#E8EEF4"
         val textSecondary = "#C7D6E5"
@@ -491,9 +531,9 @@ object MapStyleBuilder {
         // --- Regular Roads & Highways Labels (Protomaps v4: roads, excluding paths/trails) ---
         layers.put(
             JSONObject().apply {
-                put("id", "pm-road-labels-major")
+                put("id", "${layerPrefix}pm-road-labels-major")
                 put("type", "symbol")
-                put("source", TILE_SOURCE_ID)
+                put("source", sourceId)
                 put("source-layer", "roads")
                 put("minzoom", 8)
                 put(
@@ -538,9 +578,9 @@ object MapStyleBuilder {
 
         layers.put(
             JSONObject().apply {
-                put("id", "pm-road-labels-minor")
+                put("id", "${layerPrefix}pm-road-labels-minor")
                 put("type", "symbol")
-                put("source", TILE_SOURCE_ID)
+                put("source", sourceId)
                 put("source-layer", "roads")
                 put("minzoom", 10)
                 put(
@@ -576,9 +616,9 @@ object MapStyleBuilder {
         // --- Regular Road Labels (OpenMapTiles compatibility: transportation_name, excluding trails) ---
         layers.put(
             JSONObject().apply {
-                put("id", "omt-road-labels")
+                put("id", "${layerPrefix}omt-road-labels")
                 put("type", "symbol")
-                put("source", TILE_SOURCE_ID)
+                put("source", sourceId)
                 put("source-layer", "transportation_name")
                 put("minzoom", 9)
                 put(
@@ -626,9 +666,9 @@ object MapStyleBuilder {
         // --- City, Town, Village & Region Names (Protomaps v4: places) ---
         layers.put(
             JSONObject().apply {
-                put("id", "pm-places-regions")
+                put("id", "${layerPrefix}pm-places-regions")
                 put("type", "symbol")
-                put("source", TILE_SOURCE_ID)
+                put("source", sourceId)
                 put("source-layer", "places")
                 put("minzoom", 3)
                 put("maxzoom", 8)
@@ -671,9 +711,9 @@ object MapStyleBuilder {
 
         layers.put(
             JSONObject().apply {
-                put("id", "pm-places-cities")
+                put("id", "${layerPrefix}pm-places-cities")
                 put("type", "symbol")
-                put("source", TILE_SOURCE_ID)
+                put("source", sourceId)
                 put("source-layer", "places")
                 put("minzoom", 4)
                 put(
@@ -720,9 +760,9 @@ object MapStyleBuilder {
 
         layers.put(
             JSONObject().apply {
-                put("id", "pm-places-towns")
+                put("id", "${layerPrefix}pm-places-towns")
                 put("type", "symbol")
-                put("source", TILE_SOURCE_ID)
+                put("source", sourceId)
                 put("source-layer", "places")
                 put("minzoom", 7)
                 put(
@@ -763,9 +803,9 @@ object MapStyleBuilder {
         // --- City/Town Names (OpenMapTiles compatibility: place) ---
         layers.put(
             JSONObject().apply {
-                put("id", "omt-places-cities")
+                put("id", "${layerPrefix}omt-places-cities")
                 put("type", "symbol")
-                put("source", TILE_SOURCE_ID)
+                put("source", sourceId)
                 put("source-layer", "place")
                 put("minzoom", 4)
                 put(
@@ -808,9 +848,9 @@ object MapStyleBuilder {
         // --- World Basemap Country Labels (world.pmtiles: centroids) ---
         layers.put(
             JSONObject().apply {
-                put("id", "world-country-labels")
+                put("id", "${layerPrefix}world-country-labels")
                 put("type", "symbol")
-                put("source", TILE_SOURCE_ID)
+                put("source", sourceId)
                 put("source-layer", "centroids")
                 put("minzoom", 1)
                 put("maxzoom", 6)

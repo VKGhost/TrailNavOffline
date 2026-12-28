@@ -15,8 +15,10 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.Process
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -36,6 +38,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import java.util.Locale
 
 /**
@@ -104,11 +107,7 @@ class LocationTrackingService : Service() {
                 }
             }
             ACTION_STOP_SERVICE -> {
-                serviceScope.launch {
-                    repository.stopRecordingTrack()
-                }
-                stopLocationUpdates()
-                stopSelf()
+                quitServiceCleanly(terminateProcess = true)
                 return START_NOT_STICKY
             }
             else -> {
@@ -119,14 +118,53 @@ class LocationTrackingService : Service() {
             }
         }
 
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        Log.i(TAG, "App task swiped away; shutting down LocationTrackingService and app process")
+        quitServiceCleanly(terminateProcess = true)
+        super.onTaskRemoved(rootIntent)
+    }
+
+    private fun quitServiceCleanly(terminateProcess: Boolean = false) {
+        isServiceRunning = false
+        stopLocationUpdates()
+        runCatching {
+            runBlocking(Dispatchers.IO) {
+                repository.stopRecordingTrack()
+            }
+        }
+        runCatching { repository.mbTilesServer.shutdown() }
+        runCatching {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        }
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(NOTIFICATION_ID)
+        }
+        stopSelf()
+        if (terminateProcess) {
+            Handler(Looper.getMainLooper()).postDelayed({
+                if (!isServiceRunning) {
+                    Process.killProcess(Process.myPid())
+                }
+            }, 150L)
+        }
+    }
+
     override fun onDestroy() {
         isServiceRunning = false
         stopLocationUpdates()
+        runCatching {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        }
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(NOTIFICATION_ID)
+        }
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -279,6 +317,15 @@ class LocationTrackingService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val stopServiceIntent = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, LocationTrackingService::class.java).apply {
+                action = ACTION_STOP_SERVICE
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         val km = state.recordedDistanceMeters / 1000.0
         val kmh = state.speedMps * 3.6f
         val title = if (isRecording) "Recording GPX Track" else "TrailNav GNSS Active"
@@ -303,6 +350,11 @@ class LocationTrackingService : Service() {
                 if (isRecording) R.drawable.ic_car_stop else R.drawable.ic_car_record,
                 if (isRecording) "Stop Track" else "Record GPX",
                 toggleIntent
+            )
+            .addAction(
+                R.drawable.ic_car_close,
+                "Quit",
+                stopServiceIntent
             )
             .build()
     }
@@ -329,11 +381,11 @@ class LocationTrackingService : Service() {
         @Volatile
         private var isServiceRunning = false
 
-        const val ACTION_START_MONITORING = "com.trailnav.offline.action.START_MONITORING"
-        const val ACTION_START_RECORDING = "com.trailnav.offline.action.START_RECORDING"
-        const val ACTION_STOP_RECORDING = "com.trailnav.offline.action.STOP_RECORDING"
-        const val ACTION_TOGGLE_RECORDING = "com.trailnav.offline.action.TOGGLE_RECORDING"
-        const val ACTION_STOP_SERVICE = "com.trailnav.offline.action.STOP_SERVICE"
+        const val ACTION_START_MONITORING = "com.vkghost.trailnavoffline.action.START_MONITORING"
+        const val ACTION_START_RECORDING = "com.vkghost.trailnavoffline.action.START_RECORDING"
+        const val ACTION_STOP_RECORDING = "com.vkghost.trailnavoffline.action.STOP_RECORDING"
+        const val ACTION_TOGGLE_RECORDING = "com.vkghost.trailnavoffline.action.TOGGLE_RECORDING"
+        const val ACTION_STOP_SERVICE = "com.vkghost.trailnavoffline.action.STOP_SERVICE"
 
         fun startMonitoring(context: Context) {
             dispatchAction(context, ACTION_START_MONITORING)

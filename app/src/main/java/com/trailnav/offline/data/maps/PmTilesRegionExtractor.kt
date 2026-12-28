@@ -478,6 +478,26 @@ object PmTilesRegionExtractor {
 
     // ---- PMTiles v3 Specification Helpers ----
 
+    fun inspectLocalPmTiles(filePath: String): PmTilesHeader? {
+        return try {
+            val file = File(filePath)
+            if (!file.exists() || file.length() < 127L) return null
+            val headerBytes = ByteArray(127)
+            file.inputStream().use { input ->
+                var offset = 0
+                while (offset < headerBytes.size) {
+                    val read = input.read(headerBytes, offset, headerBytes.size - offset)
+                    if (read <= 0) break
+                    offset += read
+                }
+                if (offset < 127) return null
+            }
+            parseHeader(headerBytes)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun parseHeader(bytes: ByteArray): PmTilesHeader {
         require(bytes.size >= 127) { "PMTiles header too short (${bytes.size} bytes)" }
         val magic = String(bytes, 0, 7, Charsets.US_ASCII)

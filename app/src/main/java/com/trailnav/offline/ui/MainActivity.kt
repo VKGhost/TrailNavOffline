@@ -124,9 +124,15 @@ private fun TrailNavMainScreen(
     val renderableTracks by viewModel.renderableTracks.collectAsStateWithLifecycle()
     val waypoints by viewModel.waypoints.collectAsStateWithLifecycle()
     val mapPacks by viewModel.mapPacks.collectAsStateWithLifecycle()
-    val activeMapPack by viewModel.activeMapPack.collectAsStateWithLifecycle()
+    val activeMapPacks by viewModel.activeMapPacks.collectAsStateWithLifecycle()
     val downloadStates by viewModel.downloadStates.collectAsStateWithLifecycle()
     val styleJson by viewModel.mapStyleJson.collectAsStateWithLifecycle()
+
+    val activeMapsLabel = when (activeMapPacks.size) {
+        0 -> null
+        1 -> activeMapPacks.first().name
+        else -> "${activeMapPacks.size} Merged Maps Active"
+    }
 
     var locationGranted by remember { mutableStateOf(hasLocationPermission()) }
     var followGps by remember { mutableStateOf(true) }
@@ -271,7 +277,7 @@ private fun TrailNavMainScreen(
                 HudOverlay(
                     telemetry = telemetry,
                     settings = settings,
-                    activePackName = activeMapPack?.name,
+                    activePackName = activeMapsLabel,
                     activeDestination = activeDestination,
                     activeRoute = activeRoute,
                     isComputingRoute = isComputingRoute,
@@ -369,11 +375,11 @@ private fun TrailNavMainScreen(
                 waypoints = waypoints,
                 onPickSafFolder = { safFolderLauncher.launch(null) },
                 onPickMapFile = { mapFileLauncher.launch(arrayOf("*/*")) },
-                onSelectMapPack = {
-                    viewModel.selectMapPack(it)
+                onFocusMapPack = {
+                    followGps = false
+                    viewModel.focusMapPack(it)
                     dismissSheetSafely()
                 },
-                onClearMapPack = { viewModel.clearActiveMapPack() },
                 onDeleteMapPack = { viewModel.deleteMapPack(it) },
                 onStartOrResumeDownload = { viewModel.startOrResumeDownload(it) },
                 onStartOrResumeRegionDownload = { region, detail ->

@@ -100,8 +100,30 @@ class TrailRepository(private val context: Context) {
     val tracks: Flow<List<TrackEntity>> = dao.observeTracks()
     val waypoints: Flow<List<WaypointEntity>> = dao.observeWaypoints()
     val mapPacks: Flow<List<OfflineMapPackEntity>> = dao.observeMapPacks()
-    val activeMapPack: Flow<OfflineMapPackEntity?> = dao.observeActiveMapPack()
+    // Every installed map pack is always active and seamlessly merged together
+    val activeMapPacks: Flow<List<OfflineMapPackEntity>> = dao.observeMapPacks()
     val downloadStates: StateFlow<Map<String, PackDownloadState>> = offlineMapManager.downloads
+
+    init {
+        // Ensure any previously installed single-selection packs are all marked active & merged,
+        // and auto-register any .mbtiles/.pmtiles files present in the local maps directory.
+        repoScope.launch {
+            runCatching {
+                dao.markAllMapPacksActive()
+                var addedAny = false
+                offlineMapManager.scanLocalMapsDirectory().forEach { localPack ->
+                    val existing = dao.findMapPackByPath(localPack.localFilePath)
+                    if (existing == null) {
+                        dao.insertMapPack(localPack.copy(isActive = true))
+                        addedAny = true
+                    }
+                }
+                if (addedAny) {
+                    _styleRevision.update { it + 1 }
+                }
+            }
+        }
+    }
 
     val renderableTracks: Flow<List<TrackRenderData>> = combine(
         dao.observeTracks(),
@@ -568,17 +590,17 @@ class TrailRepository(private val context: Context) {
         dao.getWaypointsSnapshot()
     }
 
-    // Offline Map Packs
+    // Offline Map Packs (all installed packs stay active and seamlessly merged together)
     suspend fun importMapPackFromUri(uri: Uri, displayNameOverride: String? = null): OfflineMapPackEntity {
-        val imported = offlineMapManager.importMapFromUri(uri, displayNameOverride)
+        val imported = offlineMapManager.importMapFromUri(uri, displayNameOverride).copy(isActive = true)
         val existing = dao.findMapPackByPath(imported.localFilePath)
         val packId = if (existing != null) {
-            dao.insertMapPack(imported.copy(id = existing.id))
+            dao.insertMapPack(imported.copy(id = existing.id, isActive = true))
             existing.id
         } else {
             dao.insertMapPack(imported)
         }
-        dao.setActiveMapPack(packId)
+        _styleRevision.update { it + 1 }
         imported.centerLat?.let { lat ->
             imported.centerLon?.let { lon ->
                 emitCameraFocus(lat, lon, 11.0)
@@ -609,31 +631,31 @@ class TrailRepository(private val context: Context) {
 
     fun startOrResumePackDownload(pack: RegionalPackItem) {
         offlineMapManager.startOrResumeDownload(pack) { entity ->
-            val existing = dao.findMapPackByPath(entity.localFilePath)
-            val id = if (existing != null) {
-                dao.insertMapPack(entity.copy(id = existing.id))
-                existing.id
+            val activeEntity = entity.copy(isActive = true)
+            val existing = dao.findMapPackByPath(activeEntity.localFilePath)
+            if (existing != null) {
+                dao.insertMapPack(activeEntity.copy(id = existing.id, isActive = true))
             } else {
-                dao.insertMapPack(entity)
+                dao.insertMapPack(activeEntity)
             }
-            dao.setActiveMapPack(id)
+            _styleRevision.update { it + 1 }
             emitCameraFocus(pack.centerLat, pack.centerLon, pack.defaultZoom.toDouble())
-            postMessage("Downloaded & activated ${pack.name}")
+            postMessage("Downloaded & merged ${pack.name}")
         }
     }
 
     fun startOrResumeRegionDownload(region: RegionSubdivision, detailLevel: RegionDetailLevel) {
         offlineMapManager.startOrResumeRegionExtract(region, detailLevel) { entity ->
-            val existing = dao.findMapPackByPath(entity.localFilePath)
-            val id = if (existing != null) {
-                dao.insertMapPack(entity.copy(id = existing.id))
-                existing.id
+            val activeEntity = entity.copy(isActive = true)
+            val existing = dao.findMapPackByPath(activeEntity.localFilePath)
+            if (existing != null) {
+                dao.insertMapPack(activeEntity.copy(id = existing.id, isActive = true))
             } else {
-                dao.insertMapPack(entity)
+                dao.insertMapPack(activeEntity)
             }
-            dao.setActiveMapPack(id)
+            _styleRevision.update { it + 1 }
             emitCameraFocus(region.centerLat, region.centerLon, region.defaultZoom.toDouble())
-            postMessage("Downloaded & activated ${region.name}")
+            postMessage("Downloaded & merged ${region.name}")
         }
     }
 
@@ -648,54 +670,40 @@ class TrailRepository(private val context: Context) {
         centerLon: Double,
         radiusKm: Double = 28.0
     ) {
-        repoScope.launch {
-            val activePack = dao.getActiveMapPackSnapshot()
-            offlineMapManager.startOrResumeTrailDetailExtract(
-                packId = packId,
-                label = label,
-                centerLat = centerLat,
-                centerLon = centerLon,
-                radiusKm = radiusKm,
-                mergeTargetPack = activePack,
-                onBeforeMerge = { mbTilesServer.closeDatabase() }
-            ) { entity, wasMerged ->
-                if (wasMerged) {
-                    dao.insertMapPack(entity)
-                    mbTilesServer.openMbTiles(entity.localFilePath, forceReopen = true)
-                    _styleRevision.update { it + 1 }
-                    emitCameraFocus(centerLat, centerLon, 13.5)
-                    postMessage("Merged z12-z14 trails into ${entity.name}")
-                } else {
-                    val existing = dao.findMapPackByPath(entity.localFilePath)
-                    val id = if (existing != null) {
-                        dao.insertMapPack(entity.copy(id = existing.id))
-                        existing.id
-                    } else {
-                        dao.insertMapPack(entity)
-                    }
-                    dao.setActiveMapPack(id)
-                    _styleRevision.update { it + 1 }
-                    emitCameraFocus(centerLat, centerLon, 13.5)
-                    postMessage("Downloaded z0-z14 trails for $label")
-                }
+        offlineMapManager.startOrResumeTrailDetailExtract(
+            packId = packId,
+            label = label,
+            centerLat = centerLat,
+            centerLon = centerLon,
+            radiusKm = radiusKm
+        ) { entity ->
+            val activeEntity = entity.copy(isActive = true)
+            val existing = dao.findMapPackByPath(activeEntity.localFilePath)
+            if (existing != null) {
+                dao.insertMapPack(activeEntity.copy(id = existing.id, isActive = true))
+            } else {
+                dao.insertMapPack(activeEntity)
             }
+            _styleRevision.update { it + 1 }
+            emitCameraFocus(centerLat, centerLon, 13.5)
+            postMessage("Merged z0-z14 trails for $label")
         }
     }
 
-    suspend fun selectMapPack(pack: OfflineMapPackEntity) = withContext(Dispatchers.IO) {
-        dao.setActiveMapPack(pack.id)
+    suspend fun focusMapPack(pack: OfflineMapPackEntity) = withContext(Dispatchers.IO) {
+        if (!pack.isActive) {
+            dao.markMapPackActive(pack.id)
+        }
         if (pack.centerLat != null && pack.centerLon != null) {
             emitCameraFocus(pack.centerLat, pack.centerLon, 11.0)
         }
     }
 
-    suspend fun clearActiveMapPack() = withContext(Dispatchers.IO) {
-        dao.clearActiveMapPack()
-    }
-
     suspend fun deleteMapPack(pack: OfflineMapPackEntity) = withContext(Dispatchers.IO) {
+        mbTilesServer.closePackByPath(pack.localFilePath)
         runCatching { File(pack.localFilePath).delete() }
         dao.deleteMapPack(pack)
+        _styleRevision.update { it + 1 }
     }
 
     companion object {
