@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — TrailNav Offline</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --surface: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #00e5ff;
+      --accent-green: #76ff03;
+      --accent-amber: #ffb300;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f6f8fa;
+        --surface: #ffffff;
+        --border: #d0d7de;
+        --text: #1f2328;
+        --muted: #57606a;
+        --accent: #0969da;
+        --accent-green: #1a7f37;
+        --accent-amber: #9a6700;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 16px 48px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+    }
+    main {
+      max-width: 820px;
+      margin: 0 auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 32px 28px;
+    }
+    h1 {
+      margin-top: 0;
+      font-size: 1.9rem;
+      line-height: 1.25;
+      color: var(--accent);
+    }
+    h2 {
+      margin-top: 2rem;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--border);
+      font-size: 1.25rem;
+      color: var(--accent-green);
+    }
+    h3 {
+      margin-top: 1.25rem;
+      font-size: 1.05rem;
+      color: var(--accent-amber);
+    }
+    p, li { color: var(--text); }
+    .meta {
+      color: var(--muted);
+      font-size: 0.95rem;
+      margin-bottom: 1.5rem;
+    }
+    .summary-box {
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: 8px;
+      padding: 14px 16px;
+      margin: 18px 0 24px;
+      background: rgba(0, 229, 255, 0.05);
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.9em;
+      padding: 2px 5px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 14px 0;
+      font-size: 0.95rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: rgba(127, 127, 127, 0.08);
+    }
+    a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+    a:hover { text-decoration: underline; }
+    footer {
+      margin-top: 2.5rem;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Privacy Policy — TrailNav Offline</h1>
+    <p class="meta">
+      <strong>Application:</strong> TrailNav Offline (<code>com.vkghost.trailnavoffline</code>)<br />
+      <strong>Developer:</strong> VKGhost<br />
+      <strong>Effective Date:</strong> December 28, 2026
+    </p>
+
+    <div class="summary-box">
+      <strong>Privacy Summary:</strong> TrailNav Offline is an offline-first navigation application for Android phones, tablets, and Android Auto. We do <strong>not</strong> require user accounts, do <strong>not</strong> operate any developer backend servers, do <strong>not</strong> include advertisements or analytics/tracking SDKs, and do <strong>not</strong> sell or rent user data. Your GPS tracks, waypoints, offline map packs, and settings remain stored locally on your device.
+    </div>
+
+    <h2>1. Scope of This Policy</h2>
+    <p>
+      This Privacy Policy explains how <strong>TrailNav Offline</strong> (Android package ID
+      <code>com.vkghost.trailnavoffline</code>) accesses, uses, stores, and shares device and user data
+      on Android mobile devices and when projected to compatible Android Auto head units.
+    </p>
+
+    <h2>2. Data Accessed and Stored Locally on Your Device</h2>
+    <p>
+      TrailNav Offline processes the following information strictly to provide core offline navigation functionality.
+      None of this data is transmitted to the developer.
+    </p>
+    <ul>
+      <li>
+        <strong>Precise, Approximate, and Background Location (<code>ACCESS_FINE_LOCATION</code>,
+        <code>ACCESS_COARSE_LOCATION</code>, <code>ACCESS_BACKGROUND_LOCATION</code>,
+        <code>FOREGROUND_SERVICE_LOCATION</code>):</strong>
+        Used to show your live position, speed, elevation, heading, and GNSS accuracy on the map (on your device and
+        on Android Auto), calculate turn-by-turn or off-road guidance, detect off-course movement for automatic
+        rerouting, and record optional user-initiated GPX tracks while the screen is off or projected to Android Auto.
+      </li>
+      <li>
+        <strong>User-Created Navigation Data (Local SQLite Database &amp; Files):</strong>
+        Saved waypoints, recorded or imported GPX tracks, downloaded or imported offline map packs
+        (<code>.pmtiles</code> / <code>.mbtiles</code>), and app preferences (units, map style, routing preferences,
+        voice navigation toggle, and display settings) are stored locally in private app storage and app-external
+        directories on your device.
+      </li>
+      <li>
+        <strong>User-Selected Files (Android Storage Access Framework):</strong>
+        When you choose a folder or file via Android's document picker (<code>OpenDocument</code> /
+        <code>OpenDocumentTree</code>), the app accesses only the files you explicitly select to import offline
+        maps or GPX files, or to export GPX tracks locally.
+      </li>
+      <li>
+        <strong>Notifications (<code>POST_NOTIFICATIONS</code>):</strong>
+        Used solely to display the persistent foreground GNSS tracking/recording status notification with quick
+        Record/Stop and Quit controls while the location service is active.
+      </li>
+      <li>
+        <strong>Android Auto &amp; Voice Guidance (<code>NAVIGATION_TEMPLATES</code>, <code>ACCESS_SURFACE</code>,
+        <code>TTS_SERVICE</code>):</strong>
+        Used to render the offline map, route previews, turn-by-turn cards, and telemetry HUD on compatible Android Auto
+        displays, and to speak turn-by-turn navigation cues and confirmation chimes locally via Android's on-device
+        Text-to-Speech engine. No voice audio is recorded or transmitted.
+      </li>
+      <li>
+        <strong>Local Crash Diagnostics:</strong>
+        If an unexpected error occurs, a crash stack trace is written locally to your device's app storage
+        (<code>last_crash.txt</code>) so you can inspect it on next launch. Crash logs are never automatically
+        uploaded or sent to the developer.
+      </li>
+    </ul>
+
+    <h2>3. Optional Online Features &amp; Third-Party Service Disclosures</h2>
+    <p>
+      Core map rendering, GNSS tracking, saved waypoints, GPX import/export, offline coordinate entry, built-in
+      offline place search, and voice announcements work <strong>100% offline</strong>. When your device is connected
+      to the internet and you choose to use online routing, address search, or map downloads, TrailNav Offline
+      connects directly to the following third-party service providers. Each provider processes requests under its
+      own privacy policy:
+    </p>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Third-Party Service / Party</th>
+          <th>Data Sent</th>
+          <th>Purpose</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>OpenStreetMap Valhalla</strong> (<code>valhalla1.openstreetmap.de</code>) &amp; <strong>OSRM</strong> (<code>router.project-osrm.org</code>)</td>
+          <td>Start and destination geographic coordinates, routing preference flags (highways/ferries/tolls), and standard HTTP metadata (IP address, generic app User-Agent).</td>
+          <td>Computing road routes, up to 3 route alternatives, turn-by-turn maneuvers, and automatic off-course route recalculations.</td>
+        </tr>
+        <tr>
+          <td><strong>Komoot Photon</strong> (<code>photon.komoot.io</code>) &amp; <strong>OpenStreetMap Nominatim</strong> (<code>nominatim.openstreetmap.org</code>)</td>
+          <td>User-entered search query text, optional nearby coordinates for search relevance bias (Photon), and standard HTTP metadata.</td>
+          <td>Looking up street addresses, lakes, parks, and places when searching online.</td>
+        </tr>
+        <tr>
+          <td><strong>Protomaps</strong> (<code>build-metadata.protomaps.dev</code>, <code>build.protomaps.com</code>) &amp; <strong>MapLibre / PMTiles Demo Hosts</strong> (<code>demotiles.maplibre.org</code>, <code>pmtiles.io</code>)</td>
+          <td>Requested geographic map tile ranges and standard HTTP metadata (no user accounts or personal identifiers).</td>
+          <td>Downloading user-requested offline regional and backcountry vector map packs.</td>
+        </tr>
+        <tr>
+          <td><strong>Google Play Services Location</strong> (<code>play-services-location</code>)</td>
+          <td>Device location provider data processed by Google Play Services on devices where it is installed.</td>
+          <td>Providing fused GNSS location updates alongside Android's native <code>LocationManager</code>.</td>
+        </tr>
+        <tr>
+          <td><strong>User-Specified Custom URLs</strong></td>
+          <td>HTTP GET/Range requests to any custom <code>.pmtiles</code> or <code>.mbtiles</code> URL manually entered by the user.</td>
+          <td>Downloading custom offline map packs chosen directly by the user.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>4. Data Sharing, Advertising, and Analytics</h2>
+    <ul>
+      <li><strong>No Sale of Data:</strong> We do not sell, rent, trade, or monetize any user or device data.</li>
+      <li><strong>No Advertising or Behavioral Tracking:</strong> TrailNav Offline contains no ad networks, advertising IDs, or cross-app tracking.</li>
+      <li><strong>No Analytics SDKs:</strong> The app does not include Firebase Analytics, Google Analytics, Crashlytics, or any other third-party telemetry SDK.</li>
+      <li><strong>No Developer Servers:</strong> The developer does not collect, receive, or store any user location history, search history, or personal information.</li>
+    </ul>
+
+    <h2>5. Data Retention and Deletion</h2>
+    <p>
+      All locally stored data remains solely under your control on your device until you remove it:
+    </p>
+    <ul>
+      <li>Delete individual tracks, waypoints, or offline map packs at any time from inside TrailNav Offline.</li>
+      <li>Revoke location, notification, or folder permissions at any time via Android System Settings.</li>
+      <li>Clear all app data in Android Settings or uninstall TrailNav Offline to permanently delete all locally stored databases, tracks, waypoints, and map packs.</li>
+    </ul>
+
+    <h2>6. Data Security</h2>
+    <p>
+      All built-in third-party routing, geocoding, and map download endpoints use encrypted <strong>HTTPS (TLS)</strong>
+      connections. Local tracks and waypoints are stored inside Android's sandboxed application storage, and the local
+      MBTiles tile server binds strictly to the device loopback address (<code>127.0.0.1</code>) and is never exposed
+      to external networks.
+    </p>
+
+    <h2>7. Children's Privacy</h2>
+    <p>
+      TrailNav Offline is a general-purpose outdoor and vehicle navigation application and is not directed to children
+      under the age of 13 (or the minimum age required in your jurisdiction). We do not knowingly collect personal
+      information from children.
+    </p>
+
+    <h2>8. Changes to This Privacy Policy</h2>
+    <p>
+      We may update this Privacy Policy from time to time to reflect changes in app functionality or applicable
+      requirements. Any updates will be published on this page with an updated Effective Date.
+    </p>
+
+    <h2>9. Contact Information</h2>
+    <p>
+      If you have questions or requests regarding this Privacy Policy or TrailNav Offline's data practices, please
+      contact the developer via the project's public GitHub repository:<br />
+      <a href="https://github.com/VKGhost/TrailNavOffline/issues" rel="noopener noreferrer">
+        https://github.com/VKGhost/TrailNavOffline/issues
+      </a>
+    </p>
+
+    <footer>
+      TrailNav Offline (<code>com.vkghost.trailnavoffline</code>) &bull;
+      <a href="https://github.com/VKGhost/TrailNavOffline" rel="noopener noreferrer">GitHub Repository</a>
+    </footer>
+  </main>
+</body>
+</html>

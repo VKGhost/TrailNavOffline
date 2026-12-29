@@ -127,3 +127,9 @@ cp keystore.properties.example keystore.properties
 Outputs:
 - `app/build/outputs/bundle/release/app-release.aab` — Upload to Google Play Internal App Sharing / Internal Testing
 - `app/build/outputs/apk/release/app-arm64-v8a-release.apk` / `app-universal-release.apk`
+
+## Privacy Policy
+
+The TrailNav Offline Privacy Policy is published via GitHub Pages and linked inside the app's **Settings** tab:
+
+- **Live Privacy Policy URL:** https://vkghost.github.io/TrailNavOffline/privacy-policy.html
