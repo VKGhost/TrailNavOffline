@@ -20,15 +20,20 @@ import com.trailnav.offline.data.model.PackDownloadState
 import com.trailnav.offline.data.model.RegionDetailLevel
 import com.trailnav.offline.data.model.RegionSubdivision
 import com.trailnav.offline.data.model.RegionalPackItem
+import com.trailnav.offline.data.model.RoutePreviewState
 import com.trailnav.offline.data.model.TelemetryState
 import com.trailnav.offline.data.model.UnitSystem
 import com.trailnav.offline.data.nav.AddressSearchResult
 import com.trailnav.offline.data.nav.DestinationGeocoder
+import com.trailnav.offline.data.nav.NavigationGuidance
+import com.trailnav.offline.data.nav.OffRouteDetector
 import com.trailnav.offline.data.nav.RouteEngine
+import com.trailnav.offline.data.nav.VoiceNavigationEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -63,6 +68,7 @@ class TrailRepository(private val context: Context) {
     private val dao = db.trailDao()
     val mbTilesServer = MbTilesLocalServer()
     val offlineMapManager = OfflineMapManager(context)
+    val voiceNavigationEngine = VoiceNavigationEngine(context)
 
     private val prefs: SharedPreferences =
         context.getSharedPreferences("trailnav_settings", Context.MODE_PRIVATE)
@@ -75,12 +81,22 @@ class TrailRepository(private val context: Context) {
 
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var routingJob: Job? = null
+    private var previewCountdownJob: Job? = null
+    private val offRouteDetector = OffRouteDetector(
+        baseThresholdMeters = 45.0,
+        sustainedOffRouteMillis = 2_500L,
+        rerouteCooldownMillis = 8_000L
+    )
+    private var routeSessionCounter = 0L
 
     private val _activeDestination = MutableStateFlow<ActiveDestination?>(null)
     val activeDestination: StateFlow<ActiveDestination?> = _activeDestination.asStateFlow()
 
     private val _activeRoute = MutableStateFlow<ComputedRoute?>(null)
     val activeRoute: StateFlow<ComputedRoute?> = _activeRoute.asStateFlow()
+
+    private val _routePreview = MutableStateFlow<RoutePreviewState?>(null)
+    val routePreview: StateFlow<RoutePreviewState?> = _routePreview.asStateFlow()
 
     private val _isComputingRoute = MutableStateFlow(false)
     val isComputingRoute: StateFlow<Boolean> = _isComputingRoute.asStateFlow()
@@ -105,6 +121,7 @@ class TrailRepository(private val context: Context) {
     val downloadStates: StateFlow<Map<String, PackDownloadState>> = offlineMapManager.downloads
 
     init {
+        voiceNavigationEngine.setEnabled(_settings.value.voiceNavigationEnabled)
         // Ensure any previously installed single-selection packs are all marked active & merged,
         // and auto-register any .mbtiles/.pmtiles files present in the local maps directory.
         repoScope.launch {
@@ -148,8 +165,26 @@ class TrailRepository(private val context: Context) {
             connectWaypointsAsRoute = prefs.getBoolean(KEY_CONNECT_WAYPOINTS, false),
             allowHighways = prefs.getBoolean(KEY_ALLOW_HIGHWAYS, true),
             allowFerries = prefs.getBoolean(KEY_ALLOW_FERRIES, true),
-            allowTolls = prefs.getBoolean(KEY_ALLOW_TOLLS, true)
+            allowTolls = prefs.getBoolean(KEY_ALLOW_TOLLS, true),
+            voiceNavigationEnabled = prefs.getBoolean(KEY_VOICE_NAV, true)
         )
+    }
+
+    fun updateVoiceNavigationEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_VOICE_NAV, enabled).apply()
+        _settings.update { it.copy(voiceNavigationEnabled = enabled) }
+        voiceNavigationEngine.setEnabled(enabled)
+    }
+
+    fun toggleVoiceNavigation() {
+        updateVoiceNavigationEnabled(!_settings.value.voiceNavigationEnabled)
+    }
+
+    fun shutdown() {
+        previewCountdownJob?.cancel()
+        routingJob?.cancel()
+        voiceNavigationEngine.shutdown()
+        mbTilesServer.shutdown()
     }
 
     fun updateUnitSystem(unitSystem: UnitSystem) {
@@ -221,26 +256,144 @@ class TrailRepository(private val context: Context) {
     }
 
     fun setActiveDestination(name: String, latitude: Double, longitude: Double, waypointId: Long? = null) {
-        _activeDestination.value = ActiveDestination(
+        val dest = ActiveDestination(
             name = name,
             latitude = latitude,
             longitude = longitude,
             waypointId = waypointId
         )
+        routingJob?.cancel()
+        previewCountdownJob?.cancel()
+        offRouteDetector.resetAll()
+        voiceNavigationEngine.stopSpeaking()
+
+        _activeDestination.value = dest
+        _activeRoute.value = null
+        // Stay in Overview while presenting the 3 candidate routes & 5-second countdown
+        _navigationMode.value = NavigationViewMode.OVERVIEW
+        _routePreview.value = RoutePreviewState(
+            destination = dest,
+            candidates = emptyList(),
+            selectedIndex = 0,
+            secondsRemaining = ROUTE_PREVIEW_COUNTDOWN_SECONDS,
+            isLoading = true
+        )
+        computePreviewRoutesFor(dest)
+    }
+
+    fun selectPreviewRoute(index: Int) {
+        val current = _routePreview.value ?: return
+        if (index !in current.candidates.indices) return
+        val chosen = current.candidates[index]
+        _activeRoute.value = chosen
+        _routePreview.value = current.copy(
+            selectedIndex = index,
+            secondsRemaining = ROUTE_PREVIEW_COUNTDOWN_SECONDS
+        )
+        startPreviewCountdown()
+    }
+
+    fun confirmSelectedRouteAndStartNavigation() {
+        val preview = _routePreview.value ?: return
+        previewCountdownJob?.cancel()
+        val chosen = preview.selectedRoute ?: _activeRoute.value
+        _activeRoute.value = chosen
+        _routePreview.value = null
         _navigationMode.value = NavigationViewMode.DRIVING
-        recalculateActiveRoute()
+        offRouteDetector.resetAll()
+
+        val dest = _activeDestination.value ?: preview.destination
+        val routeKey = nextRouteSessionKey(dest, chosen)
+        val liveNav = NavigationGuidance.computeLiveState(_telemetry.value, dest, chosen)
+        voiceNavigationEngine.announceRouteStarted(
+            routeKey = routeKey,
+            destination = dest,
+            liveNav = liveNav,
+            units = _settings.value.unitSystem,
+            isRecalculated = false,
+            playChimeFirst = false // Chime already played when routes were calculated
+        )
     }
 
     fun clearActiveDestination() {
         routingJob?.cancel()
+        previewCountdownJob?.cancel()
+        offRouteDetector.resetAll()
+        voiceNavigationEngine.stopSpeaking()
+        voiceNavigationEngine.resetNavigationState(null)
         _activeDestination.value = null
         _activeRoute.value = null
+        _routePreview.value = null
         _isComputingRoute.value = false
         _navigationMode.value = NavigationViewMode.OVERVIEW
     }
 
-    fun recalculateActiveRoute() {
+    private fun computePreviewRoutesFor(dest: ActiveDestination) {
+        routingJob?.cancel()
+        routingJob = repoScope.launch {
+            _isComputingRoute.value = true
+            try {
+                val start = _telemetry.value
+                val s = _settings.value
+                val options = RouteEngine.computeRouteOptions(
+                    stops = listOf(start.latitude to start.longitude, dest.latitude to dest.longitude),
+                    allowHighways = s.allowHighways,
+                    allowFerries = s.allowFerries,
+                    allowTolls = s.allowTolls,
+                    maxRoutes = 3
+                )
+                // Abort if destination changed or was cancelled while computing
+                if (_activeDestination.value != dest) return@launch
+
+                val defaultRoute = options.firstOrNull()
+                _activeRoute.value = defaultRoute
+                _routePreview.value = RoutePreviewState(
+                    destination = dest,
+                    candidates = options,
+                    selectedIndex = 0,
+                    secondsRemaining = ROUTE_PREVIEW_COUNTDOWN_SECONDS,
+                    isLoading = false
+                )
+                // Chime when new route options are calculated
+                voiceNavigationEngine.playRouteCalculatedChime()
+                startPreviewCountdown()
+            } finally {
+                _isComputingRoute.value = false
+            }
+        }
+    }
+
+    private fun startPreviewCountdown() {
+        previewCountdownJob?.cancel()
+        previewCountdownJob = repoScope.launch {
+            for (remaining in ROUTE_PREVIEW_COUNTDOWN_SECONDS downTo 1) {
+                val current = _routePreview.value ?: return@launch
+                if (current.isLoading) return@launch
+                _routePreview.value = current.copy(secondsRemaining = remaining)
+                delay(1_000L)
+            }
+            if (_routePreview.value != null && _activeDestination.value != null) {
+                confirmSelectedRouteAndStartNavigation()
+            }
+        }
+    }
+
+    fun recalculateActiveRoute(isOffRouteReroute: Boolean = false) {
         val dest = _activeDestination.value ?: return
+        // If user is still in route preview and changed routing preferences, recompute all 3 options
+        if (!isOffRouteReroute && _routePreview.value != null) {
+            previewCountdownJob?.cancel()
+            _routePreview.value = RoutePreviewState(
+                destination = dest,
+                candidates = emptyList(),
+                selectedIndex = 0,
+                secondsRemaining = ROUTE_PREVIEW_COUNTDOWN_SECONDS,
+                isLoading = true
+            )
+            computePreviewRoutesFor(dest)
+            return
+        }
+
         routingJob?.cancel()
         routingJob = repoScope.launch {
             _isComputingRoute.value = true
@@ -253,11 +406,48 @@ class TrailRepository(private val context: Context) {
                     allowFerries = s.allowFerries,
                     allowTolls = s.allowTolls
                 )
-                _activeRoute.value = route
+                if (_activeDestination.value != dest) return@launch
+
+                if (isOffRouteReroute) {
+                    // Only swap active route on off-course reroute if a valid road route was found
+                    if (!route.isDirectFallback && route.points.size >= 2) {
+                        _activeRoute.value = route
+                        offRouteDetector.reset()
+                        val routeKey = nextRouteSessionKey(dest, route)
+                        val liveNav = NavigationGuidance.computeLiveState(_telemetry.value, dest, route)
+                        voiceNavigationEngine.announceRouteStarted(
+                            routeKey = routeKey,
+                            destination = dest,
+                            liveNav = liveNav,
+                            units = s.unitSystem,
+                            isRecalculated = true,
+                            playChimeFirst = true
+                        )
+                        postMessage("Off course — route recalculated")
+                    }
+                } else {
+                    _activeRoute.value = route
+                    offRouteDetector.reset()
+                    val routeKey = nextRouteSessionKey(dest, route)
+                    val liveNav = NavigationGuidance.computeLiveState(_telemetry.value, dest, route)
+                    voiceNavigationEngine.announceRouteStarted(
+                        routeKey = routeKey,
+                        destination = dest,
+                        liveNav = liveNav,
+                        units = s.unitSystem,
+                        isRecalculated = true,
+                        playChimeFirst = true
+                    )
+                }
             } finally {
                 _isComputingRoute.value = false
             }
         }
+    }
+
+    private fun nextRouteSessionKey(dest: ActiveDestination, route: ComputedRoute?): String {
+        routeSessionCounter++
+        return "${routeSessionCounter}:${dest.name}:${route?.routeId ?: "none"}"
     }
 
     suspend fun searchAddresses(query: String): List<AddressSearchResult> {
@@ -303,6 +493,35 @@ class TrailRepository(private val context: Context) {
                 provider = provider,
                 timestampMillis = timestampMillis
             )
+        }
+
+        // Active Navigation monitoring: off-course automatic rerouting (2.5s) + turn-by-turn voice prompts
+        val dest = _activeDestination.value
+        val route = _activeRoute.value
+        if (dest != null && _routePreview.value == null && !_isComputingRoute.value) {
+            val nowMs = System.currentTimeMillis()
+            val shouldReroute = offRouteDetector.evaluate(
+                latitude = latitude,
+                longitude = longitude,
+                accuracyMeters = accuracyMeters,
+                nowMillis = nowMs,
+                destination = dest,
+                route = route
+            )
+            if (shouldReroute) {
+                recalculateActiveRoute(isOffRouteReroute = true)
+            } else {
+                val liveNav = NavigationGuidance.computeLiveState(_telemetry.value, dest, route)
+                if (liveNav != null) {
+                    val routeKey = "${routeSessionCounter}:${dest.name}:${route?.routeId ?: "none"}"
+                    voiceNavigationEngine.onLiveNavigationUpdate(
+                        routeKey = routeKey,
+                        destination = dest,
+                        liveNav = liveNav,
+                        units = _settings.value.unitSystem
+                    )
+                }
+            }
         }
     }
 
@@ -717,5 +936,7 @@ class TrailRepository(private val context: Context) {
         private const val KEY_ALLOW_HIGHWAYS = "allow_highways"
         private const val KEY_ALLOW_FERRIES = "allow_ferries"
         private const val KEY_ALLOW_TOLLS = "allow_tolls"
+        private const val KEY_VOICE_NAV = "voice_navigation_enabled"
+        private const val ROUTE_PREVIEW_COUNTDOWN_SECONDS = 5
     }
 }

@@ -36,6 +36,10 @@ object MapOverlayRenderer {
     private const val SRC_WAYPOINT_ROUTE = "trailnav-wpt-route-src"
     private const val LYR_WAYPOINT_ROUTE = "trailnav-wpt-route-line"
 
+    private const val SRC_ALT_ROUTES = "trailnav-alt-routes-src"
+    private const val LYR_ALT_ROUTES_CASING = "trailnav-alt-routes-casing"
+    private const val LYR_ALT_ROUTES_LINE = "trailnav-alt-routes-line"
+
     private const val SRC_COMPUTED_ROUTE = "trailnav-computed-route-src"
     private const val LYR_COMPUTED_ROUTE_CASING = "trailnav-computed-route-casing"
     private const val LYR_COMPUTED_ROUTE_LINE = "trailnav-computed-route-line"
@@ -107,6 +111,33 @@ object MapOverlayRenderer {
                     PropertyFactory.lineWidth(3.5f),
                     PropertyFactory.lineDasharray(arrayOf(3f, 2f)),
                     PropertyFactory.lineCap(Property.LINE_CAP_ROUND)
+                )
+            )
+        }
+
+        // 2b. Alternative Route Preview Lines (rendered beneath the selected primary route)
+        if (style.getSource(SRC_ALT_ROUTES) == null) {
+            style.addSource(GeoJsonSource(SRC_ALT_ROUTES, EMPTY_FC))
+        }
+        if (style.getLayer(LYR_ALT_ROUTES_CASING) == null) {
+            style.addLayer(
+                LineLayer(LYR_ALT_ROUTES_CASING, SRC_ALT_ROUTES).withProperties(
+                    PropertyFactory.lineColor(Color.BLACK),
+                    PropertyFactory.lineWidth(7.5f),
+                    PropertyFactory.lineOpacity(0.65f),
+                    PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                    PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+                )
+            )
+        }
+        if (style.getLayer(LYR_ALT_ROUTES_LINE) == null) {
+            style.addLayer(
+                LineLayer(LYR_ALT_ROUTES_LINE, SRC_ALT_ROUTES).withProperties(
+                    PropertyFactory.lineColor(Expression.get("color")),
+                    PropertyFactory.lineWidth(4.5f),
+                    PropertyFactory.lineOpacity(0.82f),
+                    PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                    PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
                 )
             )
         }
@@ -418,19 +449,65 @@ object MapOverlayRenderer {
         style: Style,
         destination: ActiveDestination?,
         route: ComputedRoute?,
-        telemetry: TelemetryState
+        telemetry: TelemetryState,
+        alternativeRoutes: List<ComputedRoute> = emptyList()
     ) {
         if (!style.isFullyLoaded) return
         runCatching {
             val destSource = style.getSourceAs<GeoJsonSource>(SRC_DESTINATION)
+            val altRoutesSource = style.getSourceAs<GeoJsonSource>(SRC_ALT_ROUTES)
             val routeSource = style.getSourceAs<GeoJsonSource>(SRC_COMPUTED_ROUTE)
             val lineSource = style.getSourceAs<GeoJsonSource>(SRC_DEST_LINE)
 
             if (destination == null || !destination.latitude.isFinite() || !destination.longitude.isFinite()) {
                 destSource?.setGeoJson(EMPTY_FC)
+                altRoutesSource?.setGeoJson(EMPTY_FC)
                 routeSource?.setGeoJson(EMPTY_FC)
                 lineSource?.setGeoJson(EMPTY_FC)
                 return
+            }
+
+            // Render unselected candidate routes underneath the active highlighted route
+            if (alternativeRoutes.isEmpty()) {
+                altRoutesSource?.setGeoJson(EMPTY_FC)
+            } else {
+                val altPalette = listOf("#FFB300", "#B388FF", "#90A4AE")
+                val altFeatures = JSONArray()
+                alternativeRoutes.forEachIndexed { idx, alt ->
+                    if (alt.isDirectFallback || alt.points.size < 2) return@forEachIndexed
+                    val coords = JSONArray()
+                    alt.points.forEach { (lat, lon) ->
+                        if (lat.isFinite() && lon.isFinite()) {
+                            coords.put(JSONArray().put(lon).put(lat))
+                        }
+                    }
+                    if (coords.length() < 2) return@forEachIndexed
+                    altFeatures.put(
+                        JSONObject().apply {
+                            put("type", "Feature")
+                            put(
+                                "properties",
+                                JSONObject().apply {
+                                    put("routeId", alt.routeId)
+                                    put("color", altPalette[idx % altPalette.size])
+                                }
+                            )
+                            put(
+                                "geometry",
+                                JSONObject().apply {
+                                    put("type", "LineString")
+                                    put("coordinates", coords)
+                                }
+                            )
+                        }
+                    )
+                }
+                altRoutesSource?.setGeoJson(
+                    JSONObject()
+                        .put("type", "FeatureCollection")
+                        .put("features", altFeatures)
+                        .toString()
+                )
             }
 
             destSource?.setGeoJson(

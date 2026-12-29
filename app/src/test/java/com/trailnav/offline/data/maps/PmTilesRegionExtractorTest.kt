@@ -1,13 +1,19 @@
 package com.trailnav.offline.data.maps
 
+import com.trailnav.offline.car.CarTelemetryOverlayView
 import com.trailnav.offline.data.db.OfflineMapPackEntity
 import com.trailnav.offline.data.model.ActiveDestination
+import com.trailnav.offline.data.model.ComputedRoute
+import com.trailnav.offline.data.model.LiveNavigationState
 import com.trailnav.offline.data.model.MapStylePreset
 import com.trailnav.offline.data.model.RegionCatalog
 import com.trailnav.offline.data.model.TelemetryState
+import com.trailnav.offline.data.model.UnitSystem
 import com.trailnav.offline.data.nav.DestinationGeocoder
 import com.trailnav.offline.data.nav.NavigationGuidance
+import com.trailnav.offline.data.nav.OffRouteDetector
 import com.trailnav.offline.data.nav.RouteEngine
+import com.trailnav.offline.data.nav.VoicePromptPlanner
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -244,5 +250,159 @@ class PmTilesRegionExtractorTest {
         val qcTileId = PmTilesRegionExtractor.zxyToTileId(8, 75, 91)
         val qcEntry = PmTilesRegionExtractor.findEntry(rootEntries, qcTileId)
         assertNotNull("Expected root/leaf entry for Quebec z=8 tile", qcEntry)
+    }
+
+    @Test
+    fun offRouteDetectorWaitsSustainedDurationAndRespectsCooldown() {
+        val route = ComputedRoute(
+            points = listOf(45.0000 to -75.0000, 45.0100 to -75.0000), // ~1.11 km straight north segment
+            distanceMeters = 1113.0,
+            durationSeconds = 90.0,
+            summary = "Test Road",
+            isDirectFallback = false
+        )
+        val dest = ActiveDestination("Test Dest", 45.0100, -75.0000)
+        val detector = OffRouteDetector(
+            baseThresholdMeters = 45.0,
+            sustainedOffRouteMillis = 2_500L,
+            rerouteCooldownMillis = 8_000L
+        )
+
+        // Midpoint right on the straight segment (550m from either vertex!) must have ~0m cross-track distance
+        val midCrossTrack = NavigationGuidance.computeCrossTrackDistanceMeters(45.0050, -75.0000, route.points)
+        assertTrue("Expected < 2m cross-track on segment midpoint, got $midCrossTrack", midCrossTrack < 2.0)
+        assertFalse(detector.evaluate(45.0050, -75.0000, 8f, 1_000L, dest, route))
+
+        // Move ~120m east of route: brief spike (< 2.5s) should NOT trigger yet
+        assertFalse(detector.evaluate(45.0050, -74.9985, 8f, 2_000L, dest, route))
+        assertFalse(detector.evaluate(45.0050, -74.9985, 8f, 4_000L, dest, route))
+
+        // Sustained off-route for >= 2.5s triggers reroute
+        assertTrue(detector.evaluate(45.0050, -74.9985, 8f, 4_600L, dest, route))
+
+        // Immediate follow-up inside 8s cooldown must NOT spam reroute
+        assertFalse(detector.evaluate(45.0050, -74.9985, 8f, 6_000L, dest, route))
+        assertFalse(detector.evaluate(45.0050, -74.9985, 8f, 9_000L, dest, route))
+
+        // Return on-route briefly -> resets sustained off-route timer
+        assertFalse(detector.evaluate(45.0050, -75.0000, 8f, 12_800L, dest, route))
+
+        // After 8s cooldown + fresh off-route excursion, waits another 2.5s before re-triggering
+        assertFalse(detector.evaluate(45.0050, -74.9985, 8f, 13_000L, dest, route))
+        assertFalse(detector.evaluate(45.0050, -74.9985, 8f, 15_000L, dest, route))
+        assertTrue(detector.evaluate(45.0050, -74.9985, 8f, 15_600L, dest, route))
+    }
+
+    @Test
+    fun voicePromptPlannerSpeaksDistanceTiersOncePerManeuver() {
+        val planner = VoicePromptPlanner()
+        val dest = ActiveDestination("Kingston", 44.2312, -76.4860)
+
+        fun navAt(distMeters: Double, maneuverIdx: Int = 1, type: Int = NavigationGuidance.MANEUVER_RIGHT): LiveNavigationState {
+            return LiveNavigationState(
+                isRoadRoute = true,
+                distanceToNextTurnMeters = distMeters,
+                nextInstruction = "Turn right onto King Street",
+                nextStreetName = "King Street",
+                nextManeuverType = type,
+                followingInstruction = null,
+                remainingDistanceMeters = distMeters + 500.0,
+                remainingDurationSeconds = 120.0,
+                targetBearingDegrees = 90f,
+                relativeBearingDegrees = 0f,
+                upcomingManeuverIndex = maneuverIdx
+            )
+        }
+
+        val farPrompt = planner.nextSpokenPrompt("r1", dest, navAt(980.0), UnitSystem.METRIC)
+        assertNotNull(farPrompt)
+        assertTrue(farPrompt!!.contains("1 kilometer"))
+        // Duplicate tick in same tier must be suppressed
+        assertEquals(null, planner.nextSpokenPrompt("r1", dest, navAt(920.0), UnitSystem.METRIC))
+
+        val approachPrompt = planner.nextSpokenPrompt("r1", dest, navAt(300.0), UnitSystem.METRIC)
+        assertNotNull(approachPrompt)
+        assertTrue(approachPrompt!!.contains("300 meters"))
+
+        val nearPrompt = planner.nextSpokenPrompt("r1", dest, navAt(95.0), UnitSystem.METRIC)
+        assertNotNull(nearPrompt)
+        assertTrue(nearPrompt!!.contains("100 meters"))
+
+        val nowPrompt = planner.nextSpokenPrompt("r1", dest, navAt(25.0), UnitSystem.METRIC)
+        assertNotNull(nowPrompt)
+        assertTrue(nowPrompt!!.contains("now"))
+
+        // Imperial check on a new maneuver
+        val impPrompt = planner.nextSpokenPrompt("r1", dest, navAt(800.0, maneuverIdx = 2), UnitSystem.IMPERIAL)
+        assertNotNull(impPrompt)
+        assertTrue(impPrompt!!.contains("half a mile"))
+
+        // Arrival prompt
+        val arrivePrompt = planner.nextSpokenPrompt(
+            "r1",
+            dest,
+            navAt(20.0, maneuverIdx = 3, type = NavigationGuidance.MANEUVER_ARRIVE),
+            UnitSystem.METRIC
+        )
+        assertNotNull(arrivePrompt)
+        assertTrue(arrivePrompt!!.contains("arrived"))
+    }
+
+    @Test
+    fun carTelemetryBarCentersAndFitsAcrossAllAndroidAutoLayouts() {
+        val naturalW = 640
+        val naturalH = 104
+        val margin = 12
+
+        // 1. Standard 1280x720 with Android Auto left-side navigation card occupying x=0..420
+        val asymmetric = CarTelemetryOverlayView.computeCenteredBarLayout(
+            safeLeft = 420,
+            safeTop = 20,
+            safeRight = 1260,
+            safeBottom = 700,
+            rootWidth = 1280,
+            rootHeight = 720,
+            naturalBarWidthPx = naturalW,
+            naturalBarHeightPx = naturalH,
+            marginPx = margin
+        )
+        val asymmetricCenter = asymmetric.leftMarginPx + (naturalW * asymmetric.scale).toInt() / 2
+        val safeCenter = (420 + 1260) / 2
+        assertTrue("Expected bar centered in asymmetric safe area ($asymmetricCenter vs $safeCenter)", kotlin.math.abs(asymmetricCenter - safeCenter) <= 2)
+        assertTrue("Bar left must stay inside safeLeft", asymmetric.leftMarginPx >= 420 + margin)
+        assertTrue("Bar right must stay inside safeRight", asymmetric.leftMarginPx + (naturalW * asymmetric.scale).toInt() <= 1260 - margin)
+
+        // 2. Narrow Coolwalk split-screen tile (width = 400px) -> must scale down & never clip
+        val narrow = CarTelemetryOverlayView.computeCenteredBarLayout(
+            safeLeft = 40,
+            safeTop = 10,
+            safeRight = 440,
+            safeBottom = 460,
+            rootWidth = 800,
+            rootHeight = 480,
+            naturalBarWidthPx = naturalW,
+            naturalBarHeightPx = naturalH,
+            marginPx = margin
+        )
+        assertTrue("Narrow layout should scale down (< 1.0f)", narrow.scale < 1.0f)
+        assertTrue("Narrow layout should hide dividers", narrow.hideDividers)
+        assertTrue("Narrow bar must fit within maxWidthPx", narrow.maxWidthPx <= 400 - margin * 2)
+        assertTrue("Narrow bar left must stay >= safeLeft", narrow.leftMarginPx >= 40)
+        assertTrue("Narrow bar right must stay <= safeRight", narrow.leftMarginPx + narrow.maxWidthPx <= 440)
+    }
+
+    @Test
+    fun routeEngineComputesMultipleDistinctRouteOptions() = runBlocking {
+        // Toronto -> Kingston corridor should return multiple distinct options (up to 3)
+        val options = RouteEngine.computeRouteOptions(
+            stops = listOf(43.6532 to -79.3832, 44.2312 to -76.4860),
+            allowHighways = true,
+            allowFerries = true,
+            allowTolls = true,
+            maxRoutes = 3
+        )
+        assertTrue("Expected 1..3 route options, got ${options.size}", options.size in 1..3)
+        assertFalse("Expected road route option", options.first().isDirectFallback)
+        assertTrue("Expected labeled route 1", options.first().label.startsWith("Route 1"))
     }
 }

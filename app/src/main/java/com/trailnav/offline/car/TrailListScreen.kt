@@ -89,10 +89,9 @@ class TrailListScreen(
                     .setBrowsable(false)
                     .setMetadata(Metadata.Builder().setPlace(place).build())
                     .setOnClickListener {
-                        repository.setActiveDestination(wpt.name, wpt.latitude, wpt.longitude, wpt.id)
-                        surfaceRenderer.enterNavigationMode()
-                        CarToast.makeText(carContext, "Navigating to ${wpt.name}", CarToast.LENGTH_SHORT).show()
+                        CarToast.makeText(carContext, "Finding routes to ${wpt.name}...", CarToast.LENGTH_SHORT).show()
                         screenManager.popToRoot()
+                        repository.setActiveDestination(wpt.name, wpt.latitude, wpt.longitude, wpt.id)
                     }
                     .build()
             )

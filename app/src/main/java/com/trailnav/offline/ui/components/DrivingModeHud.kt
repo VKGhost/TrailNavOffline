@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsBoat
 import androidx.compose.material.icons.filled.Explore
@@ -96,6 +98,7 @@ fun DrivingModeHud(
     onRecenter: () -> Unit,
     onOpenMenu: () -> Unit,
     onToggleRecording: () -> Unit,
+    onToggleVoiceNavigation: () -> Unit,
     onNextWaypoint: () -> Unit,
     onExitNavigation: () -> Unit,
     modifier: Modifier = Modifier
@@ -249,6 +252,16 @@ fun DrivingModeHud(
                 contentColor = TrailBlack
             ) {
                 Icon(Icons.Default.MyLocation, contentDescription = "Re-center Driving View")
+            }
+            SmallFloatingActionButton(
+                onClick = onToggleVoiceNavigation,
+                containerColor = if (settings.voiceNavigationEnabled) TrailSurface.copy(alpha = 0.94f) else TrailSurface.copy(alpha = 0.85f),
+                contentColor = if (settings.voiceNavigationEnabled) TrailLime else TrailTextSecondary
+            ) {
+                Icon(
+                    imageVector = if (settings.voiceNavigationEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                    contentDescription = if (settings.voiceNavigationEnabled) "Mute Voice Navigation" else "Enable Voice Navigation"
+                )
             }
             SmallFloatingActionButton(
                 onClick = onToggleRecording,

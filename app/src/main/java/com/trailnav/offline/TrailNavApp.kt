@@ -21,7 +21,7 @@ class TrailNavApp : Application() {
 
     override fun onTerminate() {
         super.onTerminate()
-        repository.mbTilesServer.shutdown()
+        repository.shutdown()
     }
 
     private fun installCrashLogger() {

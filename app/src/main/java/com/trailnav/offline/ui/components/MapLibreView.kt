@@ -18,6 +18,7 @@ import com.trailnav.offline.data.model.ActiveDestination
 import com.trailnav.offline.data.model.ComputedRoute
 import com.trailnav.offline.data.model.LiveNavigationState
 import com.trailnav.offline.data.model.NavigationViewMode
+import com.trailnav.offline.data.model.RoutePreviewState
 import com.trailnav.offline.data.model.TelemetryState
 import com.trailnav.offline.data.repository.MapCameraCommand
 import com.trailnav.offline.data.repository.TrackRenderData
@@ -39,6 +40,7 @@ fun MapLibreView(
     connectWaypointsAsRoute: Boolean,
     activeDestination: ActiveDestination?,
     activeRoute: ComputedRoute?,
+    routePreview: RoutePreviewState? = null,
     liveNavigation: LiveNavigationState?,
     navigationMode: NavigationViewMode,
     followGps: Boolean,
@@ -93,7 +95,8 @@ fun MapLibreView(
             MapOverlayRenderer.ensureOverlayLayers(style)
             MapOverlayRenderer.updateTracks(style, tracks)
             MapOverlayRenderer.updateWaypoints(style, waypoints, connectWaypointsAsRoute)
-            MapOverlayRenderer.updateDestination(style, activeDestination, activeRoute, telemetry)
+            val altRoutes = routePreview?.candidates?.filterIndexed { idx, _ -> idx != routePreview.selectedIndex }.orEmpty()
+            MapOverlayRenderer.updateDestination(style, activeDestination, activeRoute, telemetry, altRoutes)
             val arrowHeading = if (telemetry.speedMps > 1.2f) telemetry.bearingDegrees else liveNavigation?.targetBearingDegrees
             MapOverlayRenderer.updateGpsPuck(style, telemetry, arrowHeading)
             loadedStyle = style
@@ -162,16 +165,59 @@ fun MapLibreView(
         previousNavMode = navigationMode
     }
 
+    // Frame all candidate routes cleanly in Overview when route preview candidates arrive
+    LaunchedEffect(mapLibreMap, routePreview?.destination, routePreview?.candidates) {
+        val map = mapLibreMap ?: return@LaunchedEffect
+        val preview = routePreview ?: return@LaunchedEffect
+        if (preview.isLoading || preview.candidates.isEmpty()) return@LaunchedEffect
+        runCatching {
+            val pointsToFrame = mutableListOf<LatLng>()
+            if (telemetry.latitude.isFinite() && telemetry.longitude.isFinite()) {
+                pointsToFrame.add(LatLng(telemetry.latitude.coerceIn(-85.0, 85.0), telemetry.longitude.coerceIn(-180.0, 180.0)))
+            }
+            preview.candidates.forEach { candidate ->
+                val step = (candidate.points.size / 60).coerceAtLeast(1)
+                candidate.points.forEachIndexed { idx, (lat, lon) ->
+                    if (idx % step == 0 && lat.isFinite() && lon.isFinite()) {
+                        pointsToFrame.add(LatLng(lat.coerceIn(-85.0, 85.0), lon.coerceIn(-180.0, 180.0)))
+                    }
+                }
+            }
+            val d = preview.destination
+            if (d.latitude.isFinite() && d.longitude.isFinite()) {
+                pointsToFrame.add(LatLng(d.latitude.coerceIn(-85.0, 85.0), d.longitude.coerceIn(-180.0, 180.0)))
+            }
+            if (pointsToFrame.size >= 2) {
+                val bounds = LatLngBounds.Builder().includes(pointsToFrame).build()
+                val boundsCam = map.getCameraForLatLngBounds(bounds, intArrayOf(100, 260, 100, 560))
+                if (boundsCam != null) {
+                    map.animateCamera(
+                        CameraUpdateFactory.newCameraPosition(
+                            CameraPosition.Builder(boundsCam)
+                                .tilt(0.0)
+                                .bearing(0.0)
+                                .padding(0.0, 0.0, 0.0, 0.0)
+                                .build()
+                        ),
+                        600
+                    )
+                }
+            }
+        }
+    }
+
     // Live GPS puck, destination/route overlay, and Driving/Overview camera follow
-    LaunchedEffect(loadedStyle, activeDestination, activeRoute, liveNavigation, telemetry, navigationMode, followGps) {
+    LaunchedEffect(loadedStyle, activeDestination, activeRoute, routePreview, liveNavigation, telemetry, navigationMode, followGps) {
         val style = loadedStyle?.takeIf { it.isFullyLoaded }
         val arrowHeading = if (telemetry.speedMps > 1.2f) telemetry.bearingDegrees else liveNavigation?.targetBearingDegrees
+        val altRoutes = routePreview?.candidates?.filterIndexed { idx, _ -> idx != routePreview.selectedIndex }.orEmpty()
         if (style != null) {
-            MapOverlayRenderer.updateDestination(style, activeDestination, activeRoute, telemetry)
+            MapOverlayRenderer.updateDestination(style, activeDestination, activeRoute, telemetry, altRoutes)
             MapOverlayRenderer.updateGpsPuck(style, telemetry, arrowHeading)
         }
 
         val map = mapLibreMap ?: return@LaunchedEffect
+        if (routePreview != null) return@LaunchedEffect
         if (!followGps || !telemetry.latitude.isFinite() || !telemetry.longitude.isFinite()) return@LaunchedEffect
 
         val targetLatLng = LatLng(

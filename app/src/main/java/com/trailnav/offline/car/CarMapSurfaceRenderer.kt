@@ -22,6 +22,7 @@ import com.trailnav.offline.data.maps.MapStyleBuilder
 import com.trailnav.offline.data.model.ActiveDestination
 import com.trailnav.offline.data.model.ComputedRoute
 import com.trailnav.offline.data.model.NavigationViewMode
+import com.trailnav.offline.data.model.RoutePreviewState
 import com.trailnav.offline.data.model.TelemetryState
 import com.trailnav.offline.data.nav.NavigationGuidance
 import com.trailnav.offline.data.repository.TrackRenderData
@@ -72,11 +73,13 @@ class CarMapSurfaceRenderer(
     private var observersJob: Job? = null
 
     private var lastVisibleArea: Rect? = null
+    private var lastStableArea: Rect? = null
     private var latestTracks: List<TrackRenderData> = emptyList()
     private var latestWaypoints: List<WaypointEntity> = emptyList()
     private var latestConnectWaypoints: Boolean = false
     private var lastObservedDestination: ActiveDestination? = null
     private var lastObservedNavMode: NavigationViewMode = NavigationViewMode.OVERVIEW
+    private var lastFramedPreviewKey: String? = null
 
     fun attachToHost() {
         MapLibre.getInstance(carContext.applicationContext)
@@ -114,7 +117,14 @@ class CarMapSurfaceRenderer(
                 mapView = createdMapView
                 telemetryOverlay = createdHud
                 createdHud.update(repository.telemetry.value, repository.settings.value)
-                createdHud.applyVisibleArea(lastVisibleArea, surfaceWidth, surfaceHeight)
+                createdHud.applySafeAreas(lastVisibleArea, lastStableArea, surfaceWidth, surfaceHeight)
+                createdMapView.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                    if (v.width > 0 && v.height > 0) {
+                        surfaceWidth = v.width
+                        surfaceHeight = v.height
+                        telemetryOverlay?.applySafeAreas(lastVisibleArea, lastStableArea, v.width, v.height)
+                    }
+                }
                 createdMapView.onCreate(null)
                 createdMapView.onStart()
                 createdMapView.onResume()
@@ -135,29 +145,39 @@ class CarMapSurfaceRenderer(
     override fun onVisibleAreaChanged(visibleArea: Rect) {
         mainHandler.post {
             lastVisibleArea = Rect(visibleArea)
-            val view = mapView
-            val rootW = view?.width?.takeIf { it > 0 } ?: surfaceWidth
-            val rootH = view?.height?.takeIf { it > 0 } ?: surfaceHeight
-            telemetryOverlay?.applyVisibleArea(lastVisibleArea, rootW, rootH)
-            val map = mapLibreMap ?: return@post
-            val dest = repository.activeDestination.value
-            val mode = repository.navigationMode.value
-            if (dest != null && mode == NavigationViewMode.DRIVING && followGps) {
-                animateDrivingCamera(
-                    map = map,
-                    telemetry = repository.telemetry.value,
-                    dest = dest,
-                    route = repository.activeRoute.value,
-                    durationMs = 300
-                )
-            } else {
-                applyBaseVisiblePadding(map)
-            }
+            applySafeAreaUpdate()
         }
     }
 
     override fun onStableAreaChanged(stableArea: Rect) {
-        // Handled through visibleArea padding updates
+        mainHandler.post {
+            lastStableArea = Rect(stableArea)
+            applySafeAreaUpdate()
+        }
+    }
+
+    private fun applySafeAreaUpdate() {
+        val view = mapView
+        val rootW = view?.width?.takeIf { it > 0 } ?: surfaceWidth
+        val rootH = view?.height?.takeIf { it > 0 } ?: surfaceHeight
+        telemetryOverlay?.applySafeAreas(lastVisibleArea, lastStableArea, rootW, rootH)
+        val map = mapLibreMap ?: return
+        val dest = repository.activeDestination.value
+        val mode = repository.navigationMode.value
+        val preview = repository.routePreview.value
+        if (preview != null && !preview.isLoading && preview.candidates.isNotEmpty()) {
+            animatePreviewRoutesCamera(map, repository.telemetry.value, preview)
+        } else if (dest != null && mode == NavigationViewMode.DRIVING && followGps) {
+            animateDrivingCamera(
+                map = map,
+                telemetry = repository.telemetry.value,
+                dest = dest,
+                route = repository.activeRoute.value,
+                durationMs = 300
+            )
+        } else {
+            applyBaseVisiblePadding(map)
+        }
     }
 
     override fun onScroll(distanceX: Float, distanceY: Float) {
@@ -313,6 +333,10 @@ class CarMapSurfaceRenderer(
                             MapOverlayRenderer.updateWaypoints(style, latestWaypoints, latestConnectWaypoints)
                             val dest = repository.activeDestination.value
                             val route = repository.activeRoute.value
+                            val preview = repository.routePreview.value
+                            val altRoutes = preview?.candidates
+                                ?.filterIndexed { idx, _ -> idx != preview.selectedIndex }
+                                .orEmpty()
                             val telemetry = repository.telemetry.value
                             val liveNav = NavigationGuidance.computeLiveState(telemetry, dest, route)
                             val arrowHeading = if (telemetry.speedMps > 1.2f) {
@@ -320,7 +344,7 @@ class CarMapSurfaceRenderer(
                             } else {
                                 liveNav?.targetBearingDegrees
                             }
-                            MapOverlayRenderer.updateDestination(style, dest, route, telemetry)
+                            MapOverlayRenderer.updateDestination(style, dest, route, telemetry, altRoutes)
                             MapOverlayRenderer.updateGpsPuck(style, telemetry, arrowHeading)
                             loadedStyle = style
                         }
@@ -348,13 +372,15 @@ class CarMapSurfaceRenderer(
                 combine(
                     repository.activeDestination,
                     repository.activeRoute,
+                    repository.routePreview,
                     repository.navigationMode,
                     repository.telemetry
-                ) { dest, route, navMode, telemetry ->
-                    CarNavRenderState(dest, route, navMode, telemetry)
+                ) { dest, route, preview, navMode, telemetry ->
+                    CarNavRenderState(dest, route, preview, navMode, telemetry)
                 }.collect { state ->
                     val dest = state.destination
                     val route = state.route
+                    val preview = state.routePreview
                     val navMode = state.navMode
                     val telemetry = state.telemetry
                     val liveNav = NavigationGuidance.computeLiveState(telemetry, dest, route)
@@ -363,10 +389,30 @@ class CarMapSurfaceRenderer(
                     } else {
                         liveNav?.targetBearingDegrees
                     }
+                    val altRoutes = preview?.candidates
+                        ?.filterIndexed { idx, _ -> idx != preview.selectedIndex }
+                        .orEmpty()
 
                     loadedStyle?.takeIf { it.isFullyLoaded }?.let {
-                        MapOverlayRenderer.updateDestination(it, dest, route, telemetry)
+                        MapOverlayRenderer.updateDestination(it, dest, route, telemetry, altRoutes)
                         MapOverlayRenderer.updateGpsPuck(it, telemetry, arrowHeading)
+                    }
+
+                    // While choosing among the 3 preview routes, frame all candidate routes cleanly
+                    if (preview != null) {
+                        if (!preview.isLoading && preview.candidates.isNotEmpty()) {
+                            val key = "${preview.destination.name}:${preview.candidates.size}:${preview.candidates.firstOrNull()?.distanceMeters?.toInt()}"
+                            if (key != lastFramedPreviewKey) {
+                                lastFramedPreviewKey = key
+                                followGps = false
+                                animatePreviewRoutesCamera(map, telemetry, preview)
+                            }
+                        }
+                        lastObservedDestination = dest
+                        lastObservedNavMode = navMode
+                        return@collect
+                    } else {
+                        lastFramedPreviewKey = null
                     }
 
                     val destChanged = dest != lastObservedDestination
@@ -533,17 +579,67 @@ class CarMapSurfaceRenderer(
         }
     }
 
+    private fun animatePreviewRoutesCamera(
+        map: MapLibreMap,
+        telemetry: TelemetryState,
+        preview: RoutePreviewState
+    ) {
+        val points = mutableListOf<LatLng>()
+        if (telemetry.latitude.isFinite() && telemetry.longitude.isFinite()) {
+            points.add(LatLng(telemetry.latitude.coerceIn(-85.0, 85.0), telemetry.longitude.coerceIn(-180.0, 180.0)))
+        }
+        preview.candidates.forEach { candidate ->
+            val step = (candidate.points.size / 60).coerceAtLeast(1)
+            candidate.points.forEachIndexed { idx, (lat, lon) ->
+                if (idx % step == 0 && lat.isFinite() && lon.isFinite()) {
+                    points.add(LatLng(lat.coerceIn(-85.0, 85.0), lon.coerceIn(-180.0, 180.0)))
+                }
+            }
+        }
+        val dest = preview.destination
+        if (dest.latitude.isFinite() && dest.longitude.isFinite()) {
+            points.add(LatLng(dest.latitude.coerceIn(-85.0, 85.0), dest.longitude.coerceIn(-180.0, 180.0)))
+        }
+        val pad = computeBasePadding()
+        runCatching {
+            if (points.size >= 2) {
+                val bounds = LatLngBounds.Builder().includes(points).build()
+                val intPad = intArrayOf(
+                    (pad[0] + 60).toInt(),
+                    (pad[1] + 60).toInt(),
+                    (pad[2] + 60).toInt(),
+                    (pad[3] + 60).toInt()
+                )
+                val boundsCam = map.getCameraForLatLngBounds(bounds, intPad)
+                if (boundsCam != null) {
+                    map.animateCamera(
+                        CameraUpdateFactory.newCameraPosition(
+                            CameraPosition.Builder(boundsCam)
+                                .tilt(0.0)
+                                .bearing(0.0)
+                                .padding(pad[0], pad[1], pad[2], pad[3])
+                                .build()
+                        ),
+                        550
+                    )
+                }
+            }
+        }
+    }
+
     private fun computeBasePadding(): DoubleArray {
         val view = mapView
-        val rect = lastVisibleArea
-        val hudReservePx = (telemetryOverlay?.height?.takeIf { it > 0 } ?: 110) + 20
-        if (view == null || rect == null || view.width <= 0 || view.height <= 0) {
+        val rootW = view?.width?.takeIf { it > 0 } ?: surfaceWidth
+        val rootH = view?.height?.takeIf { it > 0 } ?: surfaceHeight
+        val hudReservePx = (telemetryOverlay?.height?.takeIf { it > 0 } ?: 100) + 20
+        if (rootW <= 0 || rootH <= 0) {
             return doubleArrayOf(0.0, 0.0, 0.0, hudReservePx.toDouble())
         }
-        val left = rect.left.coerceAtLeast(0).toDouble()
-        val top = rect.top.coerceAtLeast(0).toDouble()
-        val right = (view.width - rect.right).coerceAtLeast(0).toDouble()
-        val bottom = (view.height - rect.bottom).coerceAtLeast(0).toDouble() + hudReservePx
+        val safe = CarTelemetryOverlayView.resolveSafeRect(lastVisibleArea, lastStableArea, rootW, rootH)
+        val left = safe.left.coerceAtLeast(0).toDouble()
+        val top = safe.top.coerceAtLeast(0).toDouble()
+        val right = (rootW - safe.right).coerceAtLeast(0).toDouble()
+        val bottom = (rootH - safe.bottom).coerceAtLeast(0).toDouble() + hudReservePx
         return doubleArrayOf(left, top, right, bottom)
     }
 
@@ -585,6 +681,7 @@ class CarMapSurfaceRenderer(
     private data class CarNavRenderState(
         val destination: ActiveDestination?,
         val route: ComputedRoute?,
+        val routePreview: RoutePreviewState?,
         val navMode: NavigationViewMode,
         val telemetry: TelemetryState
     )

@@ -47,6 +47,7 @@ import com.trailnav.offline.ui.components.ControlSheetContent
 import com.trailnav.offline.ui.components.DrivingModeHud
 import com.trailnav.offline.ui.components.HudOverlay
 import com.trailnav.offline.ui.components.MapLibreView
+import com.trailnav.offline.ui.components.RoutePreviewOverlay
 import com.trailnav.offline.ui.theme.TrailNavTheme
 import com.trailnav.offline.ui.theme.TrailSurface
 import kotlinx.coroutines.launch
@@ -115,6 +116,7 @@ private fun TrailNavMainScreen(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val activeDestination by viewModel.activeDestination.collectAsStateWithLifecycle()
     val activeRoute by viewModel.activeRoute.collectAsStateWithLifecycle()
+    val routePreview by viewModel.routePreview.collectAsStateWithLifecycle()
     val isComputingRoute by viewModel.isComputingRoute.collectAsStateWithLifecycle()
     val navigationMode by viewModel.navigationMode.collectAsStateWithLifecycle()
     val liveNavigation by viewModel.liveNavigation.collectAsStateWithLifecycle()
@@ -229,6 +231,7 @@ private fun TrailNavMainScreen(
                 connectWaypointsAsRoute = settings.connectWaypointsAsRoute,
                 activeDestination = activeDestination,
                 activeRoute = activeRoute,
+                routePreview = routePreview,
                 liveNavigation = liveNavigation,
                 navigationMode = navigationMode,
                 followGps = followGps,
@@ -240,7 +243,18 @@ private fun TrailNavMainScreen(
                 modifier = Modifier.fillMaxSize()
             )
 
-            if (navigationMode == NavigationViewMode.DRIVING && activeDestination != null) {
+            if (routePreview != null && activeDestination != null) {
+                RoutePreviewOverlay(
+                    preview = routePreview!!,
+                    unitSystem = settings.unitSystem,
+                    onSelectRoute = { idx -> viewModel.selectPreviewRoute(idx) },
+                    onStartNow = {
+                        followGps = true
+                        viewModel.confirmRoutePreview()
+                    },
+                    onCancel = { viewModel.clearDestination() }
+                )
+            } else if (navigationMode == NavigationViewMode.DRIVING && activeDestination != null) {
                 DrivingModeHud(
                     telemetry = telemetry,
                     settings = settings,
@@ -265,6 +279,7 @@ private fun TrailNavMainScreen(
                             requestPermissions()
                         }
                     },
+                    onToggleVoiceNavigation = { viewModel.toggleVoiceNavigation() },
                     onNextWaypoint = {
                         followGps = true
                         viewModel.advanceToNextWaypoint()
@@ -435,6 +450,7 @@ private fun TrailNavMainScreen(
                 onUpdateAllowHighways = { viewModel.updateAllowHighways(it) },
                 onUpdateAllowFerries = { viewModel.updateAllowFerries(it) },
                 onUpdateAllowTolls = { viewModel.updateAllowTolls(it) },
+                onUpdateVoiceNavigation = { viewModel.updateVoiceNavigation(it) },
                 onUpdateUnits = { viewModel.updateUnitSystem(it) },
                 onUpdateMapStyle = { viewModel.updateMapStyle(it) },
                 onUpdateKeepScreenOn = { viewModel.updateKeepScreenOn(it) },

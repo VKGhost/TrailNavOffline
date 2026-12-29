@@ -19,6 +19,7 @@ import com.trailnav.offline.data.model.PackDownloadState
 import com.trailnav.offline.data.model.RegionDetailLevel
 import com.trailnav.offline.data.model.RegionSubdivision
 import com.trailnav.offline.data.model.RegionalPackItem
+import com.trailnav.offline.data.model.RoutePreviewState
 import com.trailnav.offline.data.model.TelemetryState
 import com.trailnav.offline.data.model.UnitSystem
 import com.trailnav.offline.data.nav.AddressSearchResult
@@ -44,6 +45,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val settings: StateFlow<AppSettings> = repo.settings
     val activeDestination: StateFlow<ActiveDestination?> = repo.activeDestination
     val activeRoute: StateFlow<ComputedRoute?> = repo.activeRoute
+    val routePreview: StateFlow<RoutePreviewState?> = repo.routePreview
     val isComputingRoute: StateFlow<Boolean> = repo.isComputingRoute
     val navigationMode: StateFlow<NavigationViewMode> = repo.navigationMode
     val downloadStates: StateFlow<Map<String, PackDownloadState>> = repo.downloadStates
@@ -205,7 +207,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setDestination(name: String, latitude: Double, longitude: Double, waypointId: Long? = null) {
         repo.setActiveDestination(name, latitude, longitude, waypointId)
-        repo.postMessage("Navigating to: $name")
+    }
+
+    fun selectPreviewRoute(index: Int) {
+        repo.selectPreviewRoute(index)
+    }
+
+    fun confirmRoutePreview() {
+        repo.confirmSelectedRouteAndStartNavigation()
     }
 
     fun clearDestination() {
@@ -302,6 +311,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateAllowHighways(allow: Boolean) = repo.updateRoutingPreferences(allowHighways = allow)
     fun updateAllowFerries(allow: Boolean) = repo.updateRoutingPreferences(allowFerries = allow)
     fun updateAllowTolls(allow: Boolean) = repo.updateRoutingPreferences(allowTolls = allow)
+    fun updateVoiceNavigation(enabled: Boolean) = repo.updateVoiceNavigationEnabled(enabled)
+    fun toggleVoiceNavigation() = repo.toggleVoiceNavigation()
     fun recalculateRoute() = repo.recalculateActiveRoute()
     fun updateUnitSystem(units: UnitSystem) = repo.updateUnitSystem(units)
     fun updateMapStyle(preset: MapStylePreset) = repo.updateMapStyle(preset)

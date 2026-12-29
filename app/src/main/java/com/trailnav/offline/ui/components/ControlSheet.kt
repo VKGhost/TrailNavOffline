@@ -159,6 +159,7 @@ fun ControlSheetContent(
     onUpdateAllowHighways: (Boolean) -> Unit,
     onUpdateAllowFerries: (Boolean) -> Unit,
     onUpdateAllowTolls: (Boolean) -> Unit,
+    onUpdateVoiceNavigation: (Boolean) -> Unit,
     onUpdateUnits: (UnitSystem) -> Unit,
     onUpdateMapStyle: (MapStylePreset) -> Unit,
     onUpdateKeepScreenOn: (Boolean) -> Unit,
@@ -218,7 +219,8 @@ fun ControlSheetContent(
                 onAddWaypointAt = onAddWaypointAt,
                 onUpdateAllowHighways = onUpdateAllowHighways,
                 onUpdateAllowFerries = onUpdateAllowFerries,
-                onUpdateAllowTolls = onUpdateAllowTolls
+                onUpdateAllowTolls = onUpdateAllowTolls,
+                onUpdateVoiceNavigation = onUpdateVoiceNavigation
             )
             2 -> TrailsAndWaypointsTab(
                 unitSystem = settings.unitSystem,
@@ -249,7 +251,8 @@ fun ControlSheetContent(
                 onUpdateBrightnessLock = onUpdateBrightnessLock,
                 onUpdateAllowHighways = onUpdateAllowHighways,
                 onUpdateAllowFerries = onUpdateAllowFerries,
-                onUpdateAllowTolls = onUpdateAllowTolls
+                onUpdateAllowTolls = onUpdateAllowTolls,
+                onUpdateVoiceNavigation = onUpdateVoiceNavigation
             )
         }
     }
@@ -272,7 +275,8 @@ private fun NavigateDestinationTab(
     onAddWaypointAt: (name: String, category: String, lat: Double, lon: Double, desc: String) -> Unit,
     onUpdateAllowHighways: (Boolean) -> Unit,
     onUpdateAllowFerries: (Boolean) -> Unit,
-    onUpdateAllowTolls: (Boolean) -> Unit
+    onUpdateAllowTolls: (Boolean) -> Unit,
+    onUpdateVoiceNavigation: (Boolean) -> Unit
 ) {
     val unitSystem = settings.unitSystem
     var addressQuery by remember { mutableStateOf("") }
@@ -1666,7 +1670,8 @@ private fun SettingsTab(
     onUpdateBrightnessLock: (Boolean, Float) -> Unit,
     onUpdateAllowHighways: (Boolean) -> Unit,
     onUpdateAllowFerries: (Boolean) -> Unit,
-    onUpdateAllowTolls: (Boolean) -> Unit
+    onUpdateAllowTolls: (Boolean) -> Unit,
+    onUpdateVoiceNavigation: (Boolean) -> Unit
 ) {
     LazyColumn(
         modifier = Modifier
@@ -1700,6 +1705,24 @@ private fun SettingsTab(
             ) {
                 Text("Allow Tolled Roads", style = MaterialTheme.typography.bodyMedium)
                 Switch(checked = settings.allowTolls, onCheckedChange = onUpdateAllowTolls)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Voice Navigation & Route Chime", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Speak turn-by-turn distances and chime on new routes",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TrailTextSecondary
+                    )
+                }
+                Switch(
+                    checked = settings.voiceNavigationEnabled,
+                    onCheckedChange = onUpdateVoiceNavigation
+                )
             }
             HorizontalDivider(color = TrailBorder)
         }

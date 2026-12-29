@@ -52,8 +52,21 @@ data class ComputedRoute(
     val summary: String,
     val isDirectFallback: Boolean,
     val nextInstruction: String? = null,
-    val maneuvers: List<RouteManeuver> = emptyList()
+    val maneuvers: List<RouteManeuver> = emptyList(),
+    val label: String = "Fastest",
+    val routeId: String = "route_0"
 )
+
+data class RoutePreviewState(
+    val destination: ActiveDestination,
+    val candidates: List<ComputedRoute>,
+    val selectedIndex: Int = 0,
+    val secondsRemaining: Int = 5,
+    val isLoading: Boolean = false
+) {
+    val selectedRoute: ComputedRoute?
+        get() = candidates.getOrNull(selectedIndex) ?: candidates.firstOrNull()
+}
 
 enum class NavigationViewMode {
     OVERVIEW,
@@ -70,7 +83,9 @@ data class LiveNavigationState(
     val remainingDistanceMeters: Double,
     val remainingDurationSeconds: Double?,
     val targetBearingDegrees: Float,
-    val relativeBearingDegrees: Float // 0 = straight ahead of vehicle nose, 90 = right, 270 = left
+    val relativeBearingDegrees: Float, // 0 = straight ahead of vehicle nose, 90 = right, 270 = left
+    val offRouteDistanceMeters: Double = 0.0,
+    val upcomingManeuverIndex: Int = -1
 )
 
 data class AppSettings(
@@ -83,7 +98,8 @@ data class AppSettings(
     val connectWaypointsAsRoute: Boolean = false,
     val allowHighways: Boolean = true,
     val allowFerries: Boolean = true,
-    val allowTolls: Boolean = true
+    val allowTolls: Boolean = true,
+    val voiceNavigationEnabled: Boolean = true
 )
 
 enum class DownloadStatus {

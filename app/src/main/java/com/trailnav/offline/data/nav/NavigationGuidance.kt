@@ -5,10 +5,13 @@ import com.trailnav.offline.data.model.ActiveDestination
 import com.trailnav.offline.data.model.ComputedRoute
 import com.trailnav.offline.data.model.LiveNavigationState
 import com.trailnav.offline.data.model.TelemetryState
+import kotlin.math.cos
+import kotlin.math.hypot
 
 /**
  * Computes live turn-by-turn guidance ("In X meters, turn ...") along a routed polyline,
- * or live heading-relative off-road pointer guidance when no road route exists.
+ * true point-to-segment off-route cross-track distance, or live heading-relative off-road
+ * pointer guidance when no road route exists.
  */
 object NavigationGuidance {
 
@@ -42,7 +45,9 @@ object NavigationGuidance {
                 remainingDistanceMeters = directDistance,
                 remainingDurationSeconds = null,
                 targetBearingDegrees = directBearing,
-                relativeBearingDegrees = relativeDirectBearing
+                relativeBearingDegrees = relativeDirectBearing,
+                offRouteDistanceMeters = 0.0,
+                upcomingManeuverIndex = if (arrival) 0 else -1
             )
         }
 
@@ -60,6 +65,12 @@ object NavigationGuidance {
                 nearestIdx = i
             }
         }
+
+        val crossTrackMeters = computeCrossTrackDistanceMeters(
+            telemetry.latitude,
+            telemetry.longitude,
+            pts
+        )
 
         // Cumulative distance along route from nearestIdx to any targetIdx
         fun routeDistanceBetween(fromIdx: Int, toIdx: Int): Double {
@@ -108,7 +119,9 @@ object NavigationGuidance {
                 remainingDistanceMeters = remainingDist,
                 remainingDurationSeconds = remainingDuration,
                 targetBearingDegrees = directBearing,
-                relativeBearingDegrees = relativeDirectBearing
+                relativeBearingDegrees = relativeDirectBearing,
+                offRouteDistanceMeters = crossTrackMeters,
+                upcomingManeuverIndex = -1
             )
         }
 
@@ -145,8 +158,52 @@ object NavigationGuidance {
             remainingDistanceMeters = remainingDist,
             remainingDurationSeconds = remainingDuration,
             targetBearingDegrees = roadBearing,
-            relativeBearingDegrees = relRoadBearing
+            relativeBearingDegrees = relRoadBearing,
+            offRouteDistanceMeters = crossTrackMeters,
+            upcomingManeuverIndex = upcomingIndex
         )
+    }
+
+    /**
+     * Computes minimum perpendicular distance (in meters) from (lat, lon) to any segment
+     * of the polyline [points] using local equirectangular tangent-plane projection.
+     */
+    fun computeCrossTrackDistanceMeters(
+        lat: Double,
+        lon: Double,
+        points: List<Pair<Double, Double>>
+    ): Double {
+        if (points.isEmpty()) return Double.MAX_VALUE
+        if (points.size == 1) {
+            return GpxParser.haversineMeters(lat, lon, points[0].first, points[0].second)
+        }
+        val metersPerDegLat = 111_320.0
+        val metersPerDegLon = 111_320.0 * cos(Math.toRadians(lat)).coerceAtLeast(0.01)
+
+        var best = Double.MAX_VALUE
+        for (i in 0 until points.lastIndex) {
+            val a = points[i]
+            val b = points[i + 1]
+            val ax = (a.second - lon) * metersPerDegLon
+            val ay = (a.first - lat) * metersPerDegLat
+            val bx = (b.second - lon) * metersPerDegLon
+            val by = (b.first - lat) * metersPerDegLat
+
+            val dx = bx - ax
+            val dy = by - ay
+            val lenSq = dx * dx + dy * dy
+            val dist = if (lenSq <= 1e-6) {
+                hypot(ax, ay)
+            } else {
+                // Project origin (0,0) onto segment AB
+                val t = (-(ax * dx + ay * dy) / lenSq).coerceIn(0.0, 1.0)
+                val px = ax + t * dx
+                val py = ay + t * dy
+                hypot(px, py)
+            }
+            if (dist < best) best = dist
+        }
+        return best
     }
 
     // Standard Valhalla maneuver type constants
@@ -180,4 +237,85 @@ object NavigationGuidance {
     const val MANEUVER_FERRY_ENTER = 28
     const val MANEUVER_FERRY_EXIT = 29
     const val MANEUVER_STRAIGHT = 8
+}
+
+/**
+ * Stateful detector that triggers an off-route recalculation once the vehicle remains
+ * off the active road route continuously for [sustainedOffRouteMillis] (default 2.5 s)
+ * while respecting a cooldown window [rerouteCooldownMillis] (default 8 s).
+ */
+class OffRouteDetector(
+    private val baseThresholdMeters: Double = 45.0,
+    private val sustainedOffRouteMillis: Long = 2_500L,
+    private val rerouteCooldownMillis: Long = 8_000L,
+    private val maxAcceptedAccuracyMeters: Float = 55f,
+    private val arrivalExclusionMeters: Double = 45.0
+) {
+    private var offRouteSinceMillis: Long? = null
+    private var lastRerouteTriggeredMillis: Long = 0L
+
+    fun reset() {
+        offRouteSinceMillis = null
+    }
+
+    fun resetAll() {
+        offRouteSinceMillis = null
+        lastRerouteTriggeredMillis = 0L
+    }
+
+    /**
+     * Evaluates the current GPS fix against the active route.
+     * Returns `true` when off-route recalculation should be triggered right now.
+     */
+    fun evaluate(
+        latitude: Double,
+        longitude: Double,
+        accuracyMeters: Float?,
+        nowMillis: Long,
+        destination: ActiveDestination?,
+        route: ComputedRoute?
+    ): Boolean {
+        if (destination == null || route == null || route.isDirectFallback || route.points.size < 2) {
+            offRouteSinceMillis = null
+            return false
+        }
+
+        // Ignore poor/coarse GPS fixes that could cause false off-route spikes
+        if (accuracyMeters != null && accuracyMeters > maxAcceptedAccuracyMeters) {
+            return false
+        }
+
+        // Don't reroute when already arriving at the destination
+        val distToDest = GpxParser.haversineMeters(latitude, longitude, destination.latitude, destination.longitude)
+        if (distToDest <= arrivalExclusionMeters) {
+            offRouteSinceMillis = null
+            return false
+        }
+
+        val threshold = maxOf(baseThresholdMeters, (accuracyMeters?.toDouble() ?: 10.0) * 1.5)
+        val crossTrack = NavigationGuidance.computeCrossTrackDistanceMeters(latitude, longitude, route.points)
+
+        if (crossTrack <= threshold) {
+            offRouteSinceMillis = null
+            return false
+        }
+
+        val since = offRouteSinceMillis
+        if (since == null) {
+            offRouteSinceMillis = nowMillis
+            return false
+        }
+
+        if (nowMillis - since < sustainedOffRouteMillis) {
+            return false
+        }
+
+        if (lastRerouteTriggeredMillis > 0L && nowMillis - lastRerouteTriggeredMillis < rerouteCooldownMillis) {
+            return false
+        }
+
+        offRouteSinceMillis = null
+        lastRerouteTriggeredMillis = nowMillis
+        return true
+    }
 }

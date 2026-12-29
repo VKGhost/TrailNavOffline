@@ -137,7 +137,7 @@ class LocationTrackingService : Service() {
                 repository.stopRecordingTrack()
             }
         }
-        runCatching { repository.mbTilesServer.shutdown() }
+        runCatching { repository.shutdown() }
         runCatching {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         }

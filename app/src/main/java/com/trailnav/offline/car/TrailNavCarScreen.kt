@@ -19,6 +19,7 @@ import com.trailnav.offline.R
 import com.trailnav.offline.data.model.ActiveDestination
 import com.trailnav.offline.data.model.ComputedRoute
 import com.trailnav.offline.data.model.NavigationViewMode
+import com.trailnav.offline.data.model.RoutePreviewState
 import com.trailnav.offline.data.model.TelemetryState
 import com.trailnav.offline.data.model.UnitSystem
 import com.trailnav.offline.data.nav.NavigationGuidance
@@ -51,6 +52,7 @@ class TrailNavCarScreen(
 
     private var isNavManagerStarted = false
     private var lastObservedDestination: ActiveDestination? = null
+    private var lastPreviewActive = false
     private var lastRenderFingerprint: String = ""
     private var lastUpdateMillis: Long = 0L
 
@@ -78,17 +80,28 @@ class TrailNavCarScreen(
             combine(
                 repository.activeDestination,
                 repository.activeRoute,
+                repository.routePreview,
                 repository.isComputingRoute,
                 repository.navigationMode,
-                repository.telemetry
-            ) { dest, route, computing, navMode, telemetry ->
+                repository.telemetry,
+                repository.settings
+            ) { values ->
+                val dest = values[0] as ActiveDestination?
+                val route = values[1] as ComputedRoute?
+                val preview = values[2] as RoutePreviewState?
+                val computing = values[3] as Boolean
+                val navMode = values[4] as NavigationViewMode
+                val telemetry = values[5] as TelemetryState
+                val settings = values[6] as com.trailnav.offline.data.model.AppSettings
                 CarScreenSnapshot(
                     destination = dest,
                     route = route,
+                    routePreview = preview,
                     isComputingRoute = computing,
                     navMode = navMode,
                     telemetry = telemetry,
-                    units = repository.settings.value.unitSystem
+                    units = settings.unitSystem,
+                    voiceEnabled = settings.voiceNavigationEnabled
                 )
             }.collect { snapshot ->
                 handleStateUpdate(snapshot)
@@ -107,12 +120,25 @@ class TrailNavCarScreen(
 
     private fun handleStateUpdate(snapshot: CarScreenSnapshot) {
         val dest = snapshot.destination
+        val previewActive = snapshot.routePreview != null
         val destChanged = dest != lastObservedDestination
+        val previewEntered = previewActive && !lastPreviewActive
+        val previewExitedToNav = !previewActive && lastPreviewActive && dest != null
         lastObservedDestination = dest
+        lastPreviewActive = previewActive
 
-        // If navigation was just started (from Phone or Auto), bring this NavigationTemplate screen
-        // to the top and switch the car map into 3D Driving Navigation Mode.
-        if (destChanged && dest != null) {
+        // When route preview starts (from Phone OR Android Auto), push native RoutePreviewNavigationTemplate
+        if (previewEntered) {
+            runCatching {
+                if (screenManager.top !is CarRoutePreviewScreen) {
+                    if (screenManager.top !== this) {
+                        screenManager.popToRoot()
+                    }
+                    screenManager.push(CarRoutePreviewScreen(carContext, repository, surfaceRenderer))
+                }
+            }
+        } else if (previewExitedToNav || (destChanged && dest != null && !previewActive)) {
+            // Route confirmed (after 5s countdown or tap) -> bring NavigationTemplate to top in 3D Driving Mode
             surfaceRenderer.enterNavigationMode()
             if (screenManager.top !== this) {
                 runCatching { screenManager.popToRoot() }
@@ -128,6 +154,8 @@ class TrailNavCarScreen(
             append(',')
             append(dest?.longitude)
             append('|')
+            append(previewActive)
+            append('|')
             append(snapshot.isComputingRoute)
             append('|')
             append(snapshot.route?.isDirectFallback)
@@ -137,6 +165,8 @@ class TrailNavCarScreen(
             append(snapshot.telemetry.isRecording)
             append('|')
             append(snapshot.units)
+            append('|')
+            append(snapshot.voiceEnabled)
             append('|')
             append(liveNav?.nextInstruction)
             append('|')
@@ -148,8 +178,10 @@ class TrailNavCarScreen(
         }
 
         val shouldPushUpdate = destChanged ||
+            previewEntered ||
+            previewExitedToNav ||
             fingerprint != lastRenderFingerprint ||
-            (dest != null && now - lastUpdateMillis >= 1500L)
+            (dest != null && !previewActive && now - lastUpdateMillis >= 1500L)
 
         if (!shouldPushUpdate) return
         lastRenderFingerprint = fingerprint
@@ -164,7 +196,8 @@ class TrailNavCarScreen(
         liveNav: com.trailnav.offline.data.model.LiveNavigationState?
     ) {
         val dest = snapshot.destination
-        if (dest != null) {
+        val activeNav = dest != null && snapshot.routePreview == null
+        if (activeNav) {
             if (!isNavManagerStarted) {
                 runCatching {
                     navigationManager.navigationStarted()
@@ -177,7 +210,7 @@ class TrailNavCarScreen(
                 runCatching {
                     val trip = CarNavigationMapper.buildTrip(
                         carContext = carContext,
-                        destination = dest,
+                        destination = dest!!,
                         route = snapshot.route,
                         liveNav = liveNav,
                         isComputingRoute = snapshot.isComputingRoute,
@@ -206,7 +239,7 @@ class TrailNavCarScreen(
         val isComputingRoute = repository.isComputingRoute.value
         val units = repository.settings.value.unitSystem
         val liveNav = NavigationGuidance.computeLiveState(telemetry, dest, route)
-        val isNavigating = dest != null
+        val isNavigating = dest != null && repository.routePreview.value == null
 
         val searchAction = Action.Builder()
             .setIcon(
@@ -253,6 +286,31 @@ class TrailNavCarScreen(
                     if (starting) "Recording GPX track" else "Stopped GPX recording",
                     CarToast.LENGTH_SHORT
                 ).show()
+            }
+            .build()
+
+        val voiceEnabled = repository.settings.value.voiceNavigationEnabled
+        val voiceIcon = CarIcon.Builder(
+            IconCompat.createWithResource(
+                carContext,
+                if (voiceEnabled) R.drawable.ic_car_voice_on else R.drawable.ic_car_voice_off
+            )
+        ).apply {
+            if (!voiceEnabled) {
+                setTint(CarColor.YELLOW)
+            }
+        }.build()
+        val voiceToggleAction = Action.Builder()
+            .setIcon(voiceIcon)
+            .setOnClickListener {
+                repository.toggleVoiceNavigation()
+                val nowOn = repository.settings.value.voiceNavigationEnabled
+                CarToast.makeText(
+                    carContext,
+                    if (nowOn) "Voice navigation ON" else "Voice navigation muted",
+                    CarToast.LENGTH_SHORT
+                ).show()
+                invalidate()
             }
             .build()
 
@@ -340,13 +398,14 @@ class TrailNavCarScreen(
             if (isNavigating) {
                 primaryStrip
                     .addAction(stopNavAction)
+                    .addAction(voiceToggleAction)
                     .addAction(searchAction)
-                    .addAction(trailsListAction)
                     .addAction(recordAction)
             } else {
                 primaryStrip
                     .addAction(searchAction)
                     .addAction(trailsListAction)
+                    .addAction(voiceToggleAction)
                     .addAction(recordAction)
             }
             builder.setActionStrip(primaryStrip.build())
@@ -384,10 +443,12 @@ class TrailNavCarScreen(
     private data class CarScreenSnapshot(
         val destination: ActiveDestination?,
         val route: ComputedRoute?,
+        val routePreview: RoutePreviewState?,
         val isComputingRoute: Boolean,
         val navMode: NavigationViewMode,
         val telemetry: TelemetryState,
-        val units: UnitSystem
+        val units: UnitSystem,
+        val voiceEnabled: Boolean
     )
 
     companion object {

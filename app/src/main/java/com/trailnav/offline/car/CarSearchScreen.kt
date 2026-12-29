@@ -124,10 +124,9 @@ class CarSearchScreen(
         longitude: Double,
         waypointId: Long? = null
     ) {
-        repository.setActiveDestination(name, latitude, longitude, waypointId)
-        surfaceRenderer.enterNavigationMode()
-        CarToast.makeText(carContext, "Navigating to $name", CarToast.LENGTH_SHORT).show()
+        CarToast.makeText(carContext, "Finding routes to $name...", CarToast.LENGTH_SHORT).show()
         screenManager.popToRoot()
+        repository.setActiveDestination(name, latitude, longitude, waypointId)
     }
 
     override fun onGetTemplate(): Template {
