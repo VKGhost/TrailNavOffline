@@ -14,10 +14,13 @@ import androidx.car.app.navigation.NavigationManagerCallback
 import androidx.car.app.navigation.model.NavigationTemplate
 import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import com.trailnav.offline.R
 import com.trailnav.offline.data.model.ActiveDestination
+import com.trailnav.offline.data.model.AppSettings
 import com.trailnav.offline.data.model.ComputedRoute
+import com.trailnav.offline.data.model.LiveNavigationState
 import com.trailnav.offline.data.model.NavigationViewMode
 import com.trailnav.offline.data.model.RoutePreviewState
 import com.trailnav.offline.data.model.TelemetryState
@@ -27,6 +30,7 @@ import com.trailnav.offline.data.repository.TrailRepository
 import com.trailnav.offline.service.LocationTrackingService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
@@ -38,7 +42,9 @@ import kotlinx.coroutines.launch
  * - Full Android Auto Navigation Mode (RoutingInfo turn-by-turn banner, TravelEstimate ETA bar,
  *   and NavigationManager trip updates whenever navigating—started on Auto OR on phone)
  * - Address / Place / Coordinate Search (CarSearchScreen) & Saved Waypoints (TrailListScreen)
- * - Crash-free Track Recording toggle, Zoom In/Out, Recenter, and Overview/Drive view toggle
+ * - Persistent ActionStrip & MapActionStrip controls visible immediately on initial open
+ * - Lifecycle-safe reconnect recovery (never touches ScreenManager before ON_START, never displays
+ *   phone/tablet crash popups on Android Auto)
  */
 class TrailNavCarScreen(
     carContext: CarContext,
@@ -47,10 +53,13 @@ class TrailNavCarScreen(
 ) : Screen(carContext), DefaultLifecycleObserver {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var stateCollectorJob: Job? = null
     private val navigationManager: NavigationManager =
         carContext.getCarService(NavigationManager::class.java)
 
+    private var isStarted = false
     private var isNavManagerStarted = false
+    private var isNavCallbackRegistered = false
     private var lastObservedDestination: ActiveDestination? = null
     private var lastPreviewActive = false
     private var lastRenderFingerprint: String = ""
@@ -60,7 +69,9 @@ class TrailNavCarScreen(
         override fun onStopNavigation() {
             isNavManagerStarted = false
             repository.clearActiveDestination()
-            invalidate()
+            if (isStarted) {
+                invalidate()
+            }
         }
 
         override fun onAutoDriveEnabled() {
@@ -69,17 +80,82 @@ class TrailNavCarScreen(
     }
 
     init {
+        // IMPORTANT: Do NOT collect flows, access ScreenManager.top, or call invalidate() here.
+        // ScreenManager has not pushed this screen yet during Session.onCreateScreen().
         lifecycle.addObserver(this)
+        surfaceRenderer.setOnSurfaceUiReadyListener {
+            requestSafeTemplateRefresh()
+        }
+    }
+
+    override fun onCreate(owner: LifecycleOwner) {
+        registerNavCallbackIfNeeded()
+    }
+
+    override fun onStart(owner: LifecycleOwner) {
+        isStarted = true
+        registerNavCallbackIfNeeded()
+        // Reset fingerprint so initial open, app-switch return, and reconnect always push fresh UI
+        lastRenderFingerprint = ""
+        startStateObservation()
+        invalidate()
+    }
+
+    override fun onResume(owner: LifecycleOwner) {
+        // Force a fresh template bind once in foreground so ActionStrip & MapActionStrip render immediately
+        requestSafeTemplateRefresh()
+    }
+
+    override fun onStop(owner: LifecycleOwner) {
+        isStarted = false
+        stateCollectorJob?.cancel()
+        stateCollectorJob = null
+    }
+
+    override fun onDestroy(owner: LifecycleOwner) {
+        isStarted = false
+        surfaceRenderer.setOnSurfaceUiReadyListener(null)
+        stateCollectorJob?.cancel()
+        stateCollectorJob = null
+        scope.cancel()
+        if (isNavManagerStarted) {
+            runCatching { navigationManager.navigationEnded() }
+            isNavManagerStarted = false
+        }
+        if (isNavCallbackRegistered) {
+            runCatching { navigationManager.clearNavigationManagerCallback() }
+            isNavCallbackRegistered = false
+        }
+    }
+
+    private fun registerNavCallbackIfNeeded() {
+        if (isNavCallbackRegistered) return
         runCatching {
             navigationManager.setNavigationManagerCallback(navCallback)
+            isNavCallbackRegistered = true
         }.onFailure {
             Log.w(TAG, "Failed to register NavigationManagerCallback: ${it.message}")
         }
+    }
 
-        scope.launch {
+    private fun safeTopScreen(): Screen? = runCatching {
+        if (screenManager.stackSize > 0) screenManager.top else null
+    }.getOrNull()
+
+    private fun requestSafeTemplateRefresh() {
+        if (!isStarted || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+        if (safeTopScreen() === this) {
+            runCatching { invalidate() }
+        }
+    }
+
+    private fun startStateObservation() {
+        stateCollectorJob?.cancel()
+        stateCollectorJob = scope.launch {
             combine(
                 repository.activeDestination,
                 repository.activeRoute,
+                repository.liveNavigation,
                 repository.routePreview,
                 repository.isComputingRoute,
                 repository.navigationMode,
@@ -88,14 +164,16 @@ class TrailNavCarScreen(
             ) { values ->
                 val dest = values[0] as ActiveDestination?
                 val route = values[1] as ComputedRoute?
-                val preview = values[2] as RoutePreviewState?
-                val computing = values[3] as Boolean
-                val navMode = values[4] as NavigationViewMode
-                val telemetry = values[5] as TelemetryState
-                val settings = values[6] as com.trailnav.offline.data.model.AppSettings
+                val liveNav = values[2] as LiveNavigationState?
+                val preview = values[3] as RoutePreviewState?
+                val computing = values[4] as Boolean
+                val navMode = values[5] as NavigationViewMode
+                val telemetry = values[6] as TelemetryState
+                val settings = values[7] as AppSettings
                 CarScreenSnapshot(
                     destination = dest,
                     route = route,
+                    liveNav = liveNav,
                     routePreview = preview,
                     isComputingRoute = computing,
                     navMode = navMode,
@@ -109,16 +187,9 @@ class TrailNavCarScreen(
         }
     }
 
-    override fun onDestroy(owner: LifecycleOwner) {
-        scope.cancel()
-        if (isNavManagerStarted) {
-            runCatching { navigationManager.navigationEnded() }
-            isNavManagerStarted = false
-        }
-        runCatching { navigationManager.clearNavigationManagerCallback() }
-    }
-
     private fun handleStateUpdate(snapshot: CarScreenSnapshot) {
+        if (!isStarted || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+
         val dest = snapshot.destination
         val previewActive = snapshot.routePreview != null
         val destChanged = dest != lastObservedDestination
@@ -127,26 +198,32 @@ class TrailNavCarScreen(
         lastObservedDestination = dest
         lastPreviewActive = previewActive
 
+        val topScreen = safeTopScreen()
+
         // When route preview starts (from Phone OR Android Auto), push native RoutePreviewNavigationTemplate
         if (previewEntered) {
             runCatching {
-                if (screenManager.top !is CarRoutePreviewScreen) {
-                    if (screenManager.top !== this) {
+                if (topScreen !is CarRoutePreviewScreen) {
+                    if (topScreen != null && topScreen !== this) {
                         screenManager.popToRoot()
                     }
                     screenManager.push(CarRoutePreviewScreen(carContext, repository, surfaceRenderer))
                 }
             }
         } else if (previewExitedToNav || (destChanged && dest != null && !previewActive)) {
-            // Route confirmed (after 5s countdown or tap) -> bring NavigationTemplate to top in 3D Driving Mode
+            // Route confirmed or AA reconnected during active navigation -> bring NavigationTemplate to top in 3D Driving Mode
             surfaceRenderer.enterNavigationMode()
-            if (screenManager.top !== this) {
+            if (topScreen != null && topScreen !== this) {
                 runCatching { screenManager.popToRoot() }
             }
         }
 
-        val liveNav = NavigationGuidance.computeLiveState(snapshot.telemetry, dest, snapshot.route)
+        val liveNav = snapshot.liveNav
+            ?: NavigationGuidance.computeLiveState(snapshot.telemetry, dest, snapshot.route)
         val now = System.currentTimeMillis()
+        val distBucket = liveNav?.distanceToNextTurnMeters?.let { d ->
+            if (d < 200.0) d.toInt() / 5 else d.toInt() / 10
+        }
         val fingerprint = buildString {
             append(dest?.name)
             append('|')
@@ -158,6 +235,8 @@ class TrailNavCarScreen(
             append('|')
             append(snapshot.isComputingRoute)
             append('|')
+            append(snapshot.route?.routeId)
+            append('|')
             append(snapshot.route?.isDirectFallback)
             append('|')
             append(snapshot.navMode)
@@ -168,11 +247,15 @@ class TrailNavCarScreen(
             append('|')
             append(snapshot.voiceEnabled)
             append('|')
+            append(liveNav?.upcomingManeuverIndex)
+            append('|')
             append(liveNav?.nextInstruction)
             append('|')
             append(liveNav?.nextManeuverType)
             append('|')
-            append(liveNav?.distanceToNextTurnMeters?.toInt()?.div(10))
+            append(liveNav?.followingInstruction)
+            append('|')
+            append(distBucket)
             append('|')
             append(liveNav?.remainingDistanceMeters?.toInt()?.div(50))
         }
@@ -181,7 +264,7 @@ class TrailNavCarScreen(
             previewEntered ||
             previewExitedToNav ||
             fingerprint != lastRenderFingerprint ||
-            (dest != null && !previewActive && now - lastUpdateMillis >= 1500L)
+            (dest != null && !previewActive && now - lastUpdateMillis >= 1_000L)
 
         if (!shouldPushUpdate) return
         lastRenderFingerprint = fingerprint
@@ -193,7 +276,7 @@ class TrailNavCarScreen(
 
     private fun syncNavigationManager(
         snapshot: CarScreenSnapshot,
-        liveNav: com.trailnav.offline.data.model.LiveNavigationState?
+        liveNav: LiveNavigationState?
     ) {
         val dest = snapshot.destination
         val activeNav = dest != null && snapshot.routePreview == null
@@ -231,6 +314,13 @@ class TrailNavCarScreen(
         }
     }
 
+    private fun Action.Builder.applyPersistentIfSupported(): Action.Builder {
+        if (carContext.carAppApiLevel >= 5) {
+            setFlags(Action.FLAG_IS_PERSISTENT)
+        }
+        return this
+    }
+
     override fun onGetTemplate(): Template {
         val telemetry = repository.telemetry.value
         val isRecording = telemetry.isRecording
@@ -238,7 +328,8 @@ class TrailNavCarScreen(
         val route = repository.activeRoute.value
         val isComputingRoute = repository.isComputingRoute.value
         val units = repository.settings.value.unitSystem
-        val liveNav = NavigationGuidance.computeLiveState(telemetry, dest, route)
+        val liveNav = repository.liveNavigation.value
+            ?: NavigationGuidance.computeLiveState(telemetry, dest, route)
         val isNavigating = dest != null && repository.routePreview.value == null
 
         val searchAction = Action.Builder()
@@ -251,8 +342,11 @@ class TrailNavCarScreen(
                     setTitle(carContext.getString(R.string.car_search))
                 }
             }
+            .applyPersistentIfSupported()
             .setOnClickListener {
-                screenManager.push(CarSearchScreen(carContext, repository, surfaceRenderer))
+                runCatching {
+                    screenManager.push(CarSearchScreen(carContext, repository, surfaceRenderer))
+                }
             }
             .build()
 
@@ -261,8 +355,11 @@ class TrailNavCarScreen(
                 CarIcon.Builder(IconCompat.createWithResource(carContext, R.drawable.ic_car_waypoint))
                     .build()
             )
+            .applyPersistentIfSupported()
             .setOnClickListener {
-                screenManager.push(TrailListScreen(carContext, repository, surfaceRenderer))
+                runCatching {
+                    screenManager.push(TrailListScreen(carContext, repository, surfaceRenderer))
+                }
             }
             .build()
 
@@ -278,6 +375,7 @@ class TrailNavCarScreen(
         }
         val recordAction = Action.Builder()
             .setIcon(recordIcon)
+            .applyPersistentIfSupported()
             .setOnClickListener {
                 val starting = !repository.telemetry.value.isRecording
                 LocationTrackingService.toggleRecording(carContext)
@@ -302,6 +400,7 @@ class TrailNavCarScreen(
         }.build()
         val voiceToggleAction = Action.Builder()
             .setIcon(voiceIcon)
+            .applyPersistentIfSupported()
             .setOnClickListener {
                 repository.toggleVoiceNavigation()
                 val nowOn = repository.settings.value.voiceNavigationEnabled
@@ -320,6 +419,7 @@ class TrailNavCarScreen(
                     .build()
             )
             .setTitle(carContext.getString(R.string.car_exit_nav))
+            .applyPersistentIfSupported()
             .setOnClickListener {
                 repository.clearActiveDestination()
                 CarToast.makeText(carContext, "Navigation ended", CarToast.LENGTH_SHORT).show()
@@ -443,6 +543,7 @@ class TrailNavCarScreen(
     private data class CarScreenSnapshot(
         val destination: ActiveDestination?,
         val route: ComputedRoute?,
+        val liveNav: LiveNavigationState?,
         val routePreview: RoutePreviewState?,
         val isComputingRoute: Boolean,
         val navMode: NavigationViewMode,

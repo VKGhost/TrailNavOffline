@@ -42,11 +42,16 @@ class TrailListScreen(
 ) : Screen(carContext), DefaultLifecycleObserver {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var waypointsJob: kotlinx.coroutines.Job? = null
     private var waypoints: List<WaypointEntity> = emptyList()
 
     init {
         lifecycle.addObserver(this)
-        scope.launch {
+    }
+
+    override fun onStart(owner: LifecycleOwner) {
+        waypointsJob?.cancel()
+        waypointsJob = scope.launch {
             repository.waypoints.collect { list ->
                 waypoints = list
                 invalidate()
@@ -54,7 +59,13 @@ class TrailListScreen(
         }
     }
 
+    override fun onStop(owner: LifecycleOwner) {
+        waypointsJob?.cancel()
+        waypointsJob = null
+    }
+
     override fun onDestroy(owner: LifecycleOwner) {
+        waypointsJob?.cancel()
         scope.cancel()
     }
 

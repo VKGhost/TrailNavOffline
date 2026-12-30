@@ -35,20 +35,24 @@ class CarRoutePreviewScreen(
 ) : Screen(carContext), DefaultLifecycleObserver {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var collectorJob: kotlinx.coroutines.Job? = null
     private var lastPreview: RoutePreviewState? = repository.routePreview.value
 
     private val backCallback = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() {
             repository.clearActiveDestination()
-            finish()
+            runCatching { finish() }
         }
     }
 
     init {
         lifecycle.addObserver(this)
         carContext.onBackPressedDispatcher.addCallback(this, backCallback)
+    }
 
-        scope.launch {
+    override fun onStart(owner: LifecycleOwner) {
+        collectorJob?.cancel()
+        collectorJob = scope.launch {
             repository.routePreview.collect { preview ->
                 val prev = lastPreview
                 lastPreview = preview
@@ -65,9 +69,16 @@ class CarRoutePreviewScreen(
                 }
             }
         }
+        invalidate()
+    }
+
+    override fun onStop(owner: LifecycleOwner) {
+        collectorJob?.cancel()
+        collectorJob = null
     }
 
     override fun onDestroy(owner: LifecycleOwner) {
+        collectorJob?.cancel()
         backCallback.remove()
         scope.cancel()
     }

@@ -245,14 +245,14 @@ fun MapLibreView(
                             .padding(0.0, topPaddingPx, 0.0, 0.0)
                             .build()
                     ),
-                    550
+                    340
                 )
             }
         } else if (telemetry.hasFix) {
             runCatching {
                 map.animateCamera(
                     CameraUpdateFactory.newLatLng(targetLatLng),
-                    450
+                    300
                 )
             }
         }

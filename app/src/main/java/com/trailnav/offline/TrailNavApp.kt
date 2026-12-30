@@ -12,6 +12,9 @@ class TrailNavApp : Application() {
     lateinit var repository: TrailRepository
         private set
 
+    @Volatile
+    var isAndroidAutoSessionActive: Boolean = false
+
     override fun onCreate() {
         super.onCreate()
         installCrashLogger()
@@ -31,12 +34,17 @@ class TrailNavApp : Application() {
                 val sw = StringWriter()
                 throwable.printStackTrace(PrintWriter(sw))
                 val file = File(getExternalFilesDir(null) ?: filesDir, CRASH_LOG_FILE)
-                file.writeText("Thread: ${thread.name}\n$sw")
+                val surfaceContext = if (isAndroidAutoSessionActive) "AndroidAuto+App" else "Phone/Tablet"
+                file.writeText("Context: $surfaceContext\nThread: ${thread.name}\n$sw")
             }
             previous?.uncaughtException(thread, throwable)
         }
     }
 
+    /**
+     * Reads and clears the last crash log. Must ONLY be called by the phone/tablet UI
+     * ([com.trailnav.offline.ui.MainActivity]) — never by Android Auto car screens.
+     */
     fun consumeLastCrashLog(): String? {
         val file = File(getExternalFilesDir(null) ?: filesDir, CRASH_LOG_FILE)
         if (!file.exists()) return null

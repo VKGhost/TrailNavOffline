@@ -14,6 +14,7 @@ import com.trailnav.offline.data.maps.OfflineMapManager
 import com.trailnav.offline.data.model.ActiveDestination
 import com.trailnav.offline.data.model.AppSettings
 import com.trailnav.offline.data.model.ComputedRoute
+import com.trailnav.offline.data.model.LiveNavigationState
 import com.trailnav.offline.data.model.MapStylePreset
 import com.trailnav.offline.data.model.NavigationViewMode
 import com.trailnav.offline.data.model.PackDownloadState
@@ -28,6 +29,7 @@ import com.trailnav.offline.data.nav.DestinationGeocoder
 import com.trailnav.offline.data.nav.NavigationGuidance
 import com.trailnav.offline.data.nav.OffRouteDetector
 import com.trailnav.offline.data.nav.RouteEngine
+import com.trailnav.offline.data.nav.RouteProgressTracker
 import com.trailnav.offline.data.nav.VoiceNavigationEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -82,10 +84,14 @@ class TrailRepository(private val context: Context) {
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var routingJob: Job? = null
     private var previewCountdownJob: Job? = null
+    private val routeProgressTracker = RouteProgressTracker()
     private val offRouteDetector = OffRouteDetector(
-        baseThresholdMeters = 45.0,
-        sustainedOffRouteMillis = 2_500L,
-        rerouteCooldownMillis = 8_000L
+        baseThresholdMeters = 26.0,
+        divergingSustainedMillis = 900L,
+        sustainedOffRouteMillis = 1_500L,
+        wrongWaySustainedMillis = 1_500L,
+        rerouteCooldownMillis = 4_000L,
+        failedRerouteCooldownMillis = 9_000L
     )
     private var routeSessionCounter = 0L
 
@@ -94,6 +100,9 @@ class TrailRepository(private val context: Context) {
 
     private val _activeRoute = MutableStateFlow<ComputedRoute?>(null)
     val activeRoute: StateFlow<ComputedRoute?> = _activeRoute.asStateFlow()
+
+    private val _liveNavigation = MutableStateFlow<LiveNavigationState?>(null)
+    val liveNavigation: StateFlow<LiveNavigationState?> = _liveNavigation.asStateFlow()
 
     private val _routePreview = MutableStateFlow<RoutePreviewState?>(null)
     val routePreview: StateFlow<RoutePreviewState?> = _routePreview.asStateFlow()
@@ -264,11 +273,13 @@ class TrailRepository(private val context: Context) {
         )
         routingJob?.cancel()
         previewCountdownJob?.cancel()
+        routeProgressTracker.reset()
         offRouteDetector.resetAll()
         voiceNavigationEngine.stopSpeaking()
 
         _activeDestination.value = dest
         _activeRoute.value = null
+        _liveNavigation.value = null
         // Stay in Overview while presenting the 3 candidate routes & 5-second countdown
         _navigationMode.value = NavigationViewMode.OVERVIEW
         _routePreview.value = RoutePreviewState(
@@ -300,11 +311,13 @@ class TrailRepository(private val context: Context) {
         _activeRoute.value = chosen
         _routePreview.value = null
         _navigationMode.value = NavigationViewMode.DRIVING
+        routeProgressTracker.reset()
         offRouteDetector.resetAll()
 
         val dest = _activeDestination.value ?: preview.destination
         val routeKey = nextRouteSessionKey(dest, chosen)
-        val liveNav = NavigationGuidance.computeLiveState(_telemetry.value, dest, chosen)
+        val liveNav = routeProgressTracker.evaluate(_telemetry.value, dest, chosen)?.liveState
+        _liveNavigation.value = liveNav
         voiceNavigationEngine.announceRouteStarted(
             routeKey = routeKey,
             destination = dest,
@@ -318,11 +331,13 @@ class TrailRepository(private val context: Context) {
     fun clearActiveDestination() {
         routingJob?.cancel()
         previewCountdownJob?.cancel()
+        routeProgressTracker.reset()
         offRouteDetector.resetAll()
         voiceNavigationEngine.stopSpeaking()
         voiceNavigationEngine.resetNavigationState(null)
         _activeDestination.value = null
         _activeRoute.value = null
+        _liveNavigation.value = null
         _routePreview.value = null
         _isComputingRoute.value = false
         _navigationMode.value = NavigationViewMode.OVERVIEW
@@ -335,12 +350,14 @@ class TrailRepository(private val context: Context) {
             try {
                 val start = _telemetry.value
                 val s = _settings.value
+                val headingHint = if (start.speedMps >= 2.0f) start.bearingDegrees else null
                 val options = RouteEngine.computeRouteOptions(
                     stops = listOf(start.latitude to start.longitude, dest.latitude to dest.longitude),
                     allowHighways = s.allowHighways,
                     allowFerries = s.allowFerries,
                     allowTolls = s.allowTolls,
-                    maxRoutes = 3
+                    maxRoutes = 3,
+                    originHeadingDegrees = headingHint
                 )
                 // Abort if destination changed or was cancelled while computing
                 if (_activeDestination.value != dest) return@launch
@@ -400,21 +417,25 @@ class TrailRepository(private val context: Context) {
             try {
                 val start = _telemetry.value
                 val s = _settings.value
+                val headingHint = if (start.speedMps >= 2.0f) start.bearingDegrees else null
                 val route = RouteEngine.computeBestRoute(
                     stops = listOf(start.latitude to start.longitude, dest.latitude to dest.longitude),
                     allowHighways = s.allowHighways,
                     allowFerries = s.allowFerries,
-                    allowTolls = s.allowTolls
+                    allowTolls = s.allowTolls,
+                    originHeadingDegrees = headingHint
                 )
                 if (_activeDestination.value != dest) return@launch
 
                 if (isOffRouteReroute) {
                     // Only swap active route on off-course reroute if a valid road route was found
                     if (!route.isDirectFallback && route.points.size >= 2) {
+                        routeProgressTracker.reset()
                         _activeRoute.value = route
                         offRouteDetector.reset()
                         val routeKey = nextRouteSessionKey(dest, route)
-                        val liveNav = NavigationGuidance.computeLiveState(_telemetry.value, dest, route)
+                        val liveNav = routeProgressTracker.evaluate(_telemetry.value, dest, route)?.liveState
+                        _liveNavigation.value = liveNav
                         voiceNavigationEngine.announceRouteStarted(
                             routeKey = routeKey,
                             destination = dest,
@@ -424,12 +445,16 @@ class TrailRepository(private val context: Context) {
                             playChimeFirst = true
                         )
                         postMessage("Off course — route recalculated")
+                    } else {
+                        offRouteDetector.notifyRerouteFailed()
                     }
                 } else {
+                    routeProgressTracker.reset()
                     _activeRoute.value = route
                     offRouteDetector.reset()
                     val routeKey = nextRouteSessionKey(dest, route)
-                    val liveNav = NavigationGuidance.computeLiveState(_telemetry.value, dest, route)
+                    val liveNav = routeProgressTracker.evaluate(_telemetry.value, dest, route)?.liveState
+                    _liveNavigation.value = liveNav
                     voiceNavigationEngine.announceRouteStarted(
                         routeKey = routeKey,
                         destination = dest,
@@ -477,42 +502,64 @@ class TrailRepository(private val context: Context) {
         altitudeMeters: Double?,
         speedMps: Float,
         accuracyMeters: Float?,
-        bearingDegrees: Float,
+        bearingDegrees: Float?,
         provider: String,
         timestampMillis: Long
     ) {
-        _telemetry.update { current ->
-            current.copy(
-                hasFix = true,
-                latitude = latitude,
-                longitude = longitude,
-                altitudeMeters = altitudeMeters,
-                speedMps = speedMps,
-                accuracyMeters = accuracyMeters,
-                bearingDegrees = if (bearingDegrees > 0f) bearingDegrees else current.bearingDegrees,
-                provider = provider,
-                timestampMillis = timestampMillis
-            )
+        val prev = _telemetry.value
+        val resolvedBearing: Float = when {
+            bearingDegrees != null && bearingDegrees.isFinite() -> ((bearingDegrees % 360f) + 360f) % 360f
+            prev.hasFix && speedMps >= 1.2f -> {
+                val moved = GpxParser.haversineMeters(prev.latitude, prev.longitude, latitude, longitude)
+                if (moved >= 2.5) {
+                    DestinationGeocoder.computeBearingDegrees(prev.latitude, prev.longitude, latitude, longitude)
+                } else {
+                    prev.bearingDegrees
+                }
+            }
+            else -> prev.bearingDegrees
         }
 
-        // Active Navigation monitoring: off-course automatic rerouting (2.5s) + turn-by-turn voice prompts
+        val updatedTelemetry = prev.copy(
+            hasFix = true,
+            latitude = latitude,
+            longitude = longitude,
+            altitudeMeters = altitudeMeters,
+            speedMps = speedMps,
+            accuracyMeters = accuracyMeters,
+            bearingDegrees = resolvedBearing,
+            provider = provider,
+            timestampMillis = timestampMillis
+        )
+        _telemetry.value = updatedTelemetry
+
+        // Rapid ordered navigation pipeline:
+        // 1. Single authoritative route projection + instant turn-completion detection
+        // 2. Immediate off-route / wrong-way check using the already-computed projection
+        // 3. Fast heading-aware reroute OR immediate voice guidance
         val dest = _activeDestination.value
         val route = _activeRoute.value
-        if (dest != null && _routePreview.value == null && !_isComputingRoute.value) {
-            val nowMs = System.currentTimeMillis()
-            val shouldReroute = offRouteDetector.evaluate(
-                latitude = latitude,
-                longitude = longitude,
-                accuracyMeters = accuracyMeters,
-                nowMillis = nowMs,
-                destination = dest,
-                route = route
-            )
-            if (shouldReroute) {
-                recalculateActiveRoute(isOffRouteReroute = true)
-            } else {
-                val liveNav = NavigationGuidance.computeLiveState(_telemetry.value, dest, route)
-                if (liveNav != null) {
+        if (dest != null && _routePreview.value == null) {
+            val evaluation = routeProgressTracker.evaluate(updatedTelemetry, dest, route)
+            val liveNav = evaluation?.liveState
+            _liveNavigation.value = liveNav
+
+            if (!_isComputingRoute.value) {
+                val nowMs = System.currentTimeMillis()
+                val shouldReroute = offRouteDetector.evaluateWithProjection(
+                    latitude = latitude,
+                    longitude = longitude,
+                    accuracyMeters = accuracyMeters,
+                    speedMps = speedMps,
+                    bearingDegrees = resolvedBearing,
+                    nowMillis = nowMs,
+                    destination = dest,
+                    route = route,
+                    projection = evaluation?.projection
+                )
+                if (shouldReroute) {
+                    recalculateActiveRoute(isOffRouteReroute = true)
+                } else if (liveNav != null) {
                     val routeKey = "${routeSessionCounter}:${dest.name}:${route?.routeId ?: "none"}"
                     voiceNavigationEngine.onLiveNavigationUpdate(
                         routeKey = routeKey,
@@ -522,6 +569,8 @@ class TrailRepository(private val context: Context) {
                     )
                 }
             }
+        } else {
+            _liveNavigation.value = null
         }
     }
 

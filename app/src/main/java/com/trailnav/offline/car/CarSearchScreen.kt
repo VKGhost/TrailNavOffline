@@ -38,6 +38,7 @@ class CarSearchScreen(
 ) : Screen(carContext), DefaultLifecycleObserver {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var waypointsJob: Job? = null
     private var searchJob: Job? = null
     private var savedWaypoints: List<WaypointEntity> = emptyList()
     private var searchResults: List<AddressSearchResult> = emptyList()
@@ -47,7 +48,11 @@ class CarSearchScreen(
 
     init {
         lifecycle.addObserver(this)
-        scope.launch {
+    }
+
+    override fun onStart(owner: LifecycleOwner) {
+        waypointsJob?.cancel()
+        waypointsJob = scope.launch {
             repository.waypoints.collect { list ->
                 savedWaypoints = list
                 if (currentQuery.isBlank()) {
@@ -57,7 +62,13 @@ class CarSearchScreen(
         }
     }
 
+    override fun onStop(owner: LifecycleOwner) {
+        waypointsJob?.cancel()
+        waypointsJob = null
+    }
+
     override fun onDestroy(owner: LifecycleOwner) {
+        waypointsJob?.cancel()
         searchJob?.cancel()
         scope.cancel()
     }

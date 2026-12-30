@@ -82,6 +82,7 @@ class VoicePromptPlanner {
         }
 
         val maneuverKey = "${liveNav.upcomingManeuverIndex}:$instruction"
+        val advancedFromPreviousManeuver = lastManeuverKey != null && maneuverKey != lastManeuverKey
         if (maneuverKey != lastManeuverKey) {
             lastManeuverKey = maneuverKey
             announcedTiersForManeuver.clear()
@@ -90,18 +91,31 @@ class VoicePromptPlanner {
         val dist = liveNav.distanceToNextTurnMeters
         if (!dist.isFinite() || dist < 0.0) return null
 
+        // When a turn was just completed and the next turn is coming up within 600m,
+        // give an immediate heads-up and mark its tier so we don't repeat it seconds later.
+        if (advancedFromPreviousManeuver && dist in 50.0..600.0) {
+            val tier = when {
+                dist <= 160.0 -> Tier.NEAR
+                dist <= 450.0 -> Tier.APPROACH
+                else -> Tier.FAR
+            }
+            announcedTiersForManeuver.add(tier)
+            val distPhrase = formatSpokenDistance(dist, units)
+            return "In $distPhrase, $instruction."
+        }
+
         val tierAndPhrase: Pair<Tier, String>? = when (units) {
             UnitSystem.METRIC -> when {
-                dist <= 45.0 -> Tier.NOW to "$instruction now."
-                dist in 60.0..150.0 -> Tier.NEAR to "In 100 meters, $instruction."
-                dist in 220.0..400.0 -> Tier.APPROACH to "In 300 meters, $instruction."
+                dist <= 50.0 -> Tier.NOW to "$instruction now."
+                dist in 50.0..160.0 -> Tier.NEAR to "In ${formatSpokenDistance(dist, units)}, $instruction."
+                dist in 200.0..420.0 -> Tier.APPROACH to "In 300 meters, $instruction."
                 dist in 850.0..1200.0 -> Tier.FAR to "In 1 kilometer, $instruction."
                 else -> null
             }
             UnitSystem.IMPERIAL -> when {
-                dist <= 45.0 -> Tier.NOW to "$instruction now."
-                dist in 55.0..140.0 -> Tier.NEAR to "In 300 feet, $instruction."
-                dist in 220.0..380.0 -> Tier.APPROACH to "In 1000 feet, $instruction."
+                dist <= 50.0 -> Tier.NOW to "$instruction now."
+                dist in 50.0..150.0 -> Tier.NEAR to "In ${formatSpokenDistance(dist, units)}, $instruction."
+                dist in 200.0..380.0 -> Tier.APPROACH to "In 1000 feet, $instruction."
                 dist in 700.0..950.0 -> Tier.FAR to "In half a mile, $instruction."
                 else -> null
             }

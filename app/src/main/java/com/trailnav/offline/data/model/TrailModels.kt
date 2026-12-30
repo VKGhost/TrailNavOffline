@@ -80,6 +80,7 @@ data class LiveNavigationState(
     val nextStreetName: String?,
     val nextManeuverType: Int,
     val followingInstruction: String?,
+    val followingManeuverType: Int? = null,
     val remainingDistanceMeters: Double,
     val remainingDurationSeconds: Double?,
     val targetBearingDegrees: Float,

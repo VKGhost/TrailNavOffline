@@ -24,6 +24,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.Granularity
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
@@ -54,10 +55,13 @@ class LocationTrackingService : Service() {
     private var fusedClient: FusedLocationProviderClient? = null
     private var isLocationStarted = false
     private var lastNotificationUpdateMs = 0L
+    private var lastAcceptedElapsedNanos = 0L
+    private var lastAcceptedAccuracyMeters = Float.MAX_VALUE
 
     private val fusedCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
-            result.lastLocation?.let { handleNewLocation(it) }
+            val best = result.locations.maxByOrNull { it.elapsedRealtimeNanos } ?: result.lastLocation
+            best?.let { handleNewLocation(it) }
         }
     }
 
@@ -193,31 +197,34 @@ class LocationTrackingService : Service() {
             Log.w(TAG, "LastKnownLocation unavailable: ${e.message}")
         }
 
-        // 2. Register FusedLocationProviderClient when available
+        // 2. Register FusedLocationProviderClient with zero batching for rapid turn-by-turn updates
         var fusedOk = false
         try {
             val client = LocationServices.getFusedLocationProviderClient(this)
-            val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1500L)
-                .setMinUpdateIntervalMillis(1000L)
-                .setMinUpdateDistanceMeters(1.0f)
+            val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 500L)
+                .setMinUpdateIntervalMillis(250L)
+                .setMaxUpdateDelayMillis(0L)
+                .setMinUpdateDistanceMeters(0f)
+                .setGranularity(Granularity.GRANULARITY_FINE)
+                .setWaitForAccurateLocation(false)
                 .build()
             client.requestLocationUpdates(request, fusedCallback, Looper.getMainLooper())
             fusedClient = client
             fusedOk = true
-            Log.i(TAG, "FusedLocationProviderClient updates started")
+            Log.i(TAG, "FusedLocationProviderClient high-rate updates started (500ms / 0m)")
         } catch (e: Exception) {
             Log.w(TAG, "FusedLocationProvider unavailable (${e.message}); relying on LocationManager")
         }
 
-        // 3. Always register native GPS_PROVIDER as resilient offline GNSS source
+        // 3. Always register native GPS_PROVIDER at 500ms/0m so every 1Hz+ GNSS epoch arrives immediately
         try {
             val lm = locationManager
             if (lm != null) {
                 if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
                     lm.requestLocationUpdates(
                         LocationManager.GPS_PROVIDER,
-                        1500L,
-                        1.0f,
+                        500L,
+                        0f,
                         legacyListener,
                         Looper.getMainLooper()
                     )
@@ -225,8 +232,8 @@ class LocationTrackingService : Service() {
                 if (!fusedOk && lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
                     lm.requestLocationUpdates(
                         LocationManager.NETWORK_PROVIDER,
-                        5000L,
-                        5.0f,
+                        2000L,
+                        0f,
                         legacyListener,
                         Looper.getMainLooper()
                     )
@@ -245,10 +252,44 @@ class LocationTrackingService : Service() {
     }
 
     private fun handleNewLocation(location: Location, recordPoint: Boolean = true) {
+        if (!location.latitude.isFinite() || !location.longitude.isFinite()) return
+
+        val elapsedNanos = location.elapsedRealtimeNanos
+        val accuracy = if (location.hasAccuracy()) location.accuracy else null
+
+        // Arbitrate between Fused and raw GPS_PROVIDER using monotonic hardware timestamps
+        // so a delayed/smoothed fix never overwrites a fresher, more accurate GNSS fix.
+        if (recordPoint && elapsedNanos > 0L && lastAcceptedElapsedNanos > 0L) {
+            val ageDiffNanos = elapsedNanos - lastAcceptedElapsedNanos
+            // Reject stale fixes (>250ms older than latest accepted fix)
+            if (ageDiffNanos < -250_000_000L) return
+            // Within the same epoch (<300ms), reject significantly worse accuracy
+            if (ageDiffNanos < 300_000_000L &&
+                accuracy != null &&
+                lastAcceptedAccuracyMeters.isFinite() &&
+                accuracy > lastAcceptedAccuracyMeters * 2.0f + 12f
+            ) {
+                return
+            }
+            // Reject coarse spikes (>120m) when we already have a fresh accurate fix (<25m within 3s)
+            if (ageDiffNanos < 3_000_000_000L &&
+                accuracy != null &&
+                accuracy > 120f &&
+                lastAcceptedAccuracyMeters < 25f
+            ) {
+                return
+            }
+        }
+        if (elapsedNanos > 0L) {
+            lastAcceptedElapsedNanos = maxOf(lastAcceptedElapsedNanos, elapsedNanos)
+        }
+        if (accuracy != null && accuracy.isFinite()) {
+            lastAcceptedAccuracyMeters = accuracy
+        }
+
         val altitude = if (location.hasAltitude()) location.altitude else null
         val speed = if (location.hasSpeed()) location.speed.coerceAtLeast(0f) else 0f
-        val accuracy = if (location.hasAccuracy()) location.accuracy else null
-        val bearing = if (location.hasBearing()) location.bearing else 0f
+        val bearing = if (location.hasBearing()) location.bearing else null
         val timestamp = if (location.time > 0L) location.time else System.currentTimeMillis()
 
         repository.updateLocationTelemetry(

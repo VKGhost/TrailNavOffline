@@ -29,14 +29,16 @@ object RouteEngine {
         stops: List<Pair<Double, Double>>, // List of (lat, lon)
         allowHighways: Boolean,
         allowFerries: Boolean,
-        allowTolls: Boolean
+        allowTolls: Boolean,
+        originHeadingDegrees: Float? = null
     ): ComputedRoute {
         val options = computeRouteOptions(
             stops = stops,
             allowHighways = allowHighways,
             allowFerries = allowFerries,
             allowTolls = allowTolls,
-            maxRoutes = 1
+            maxRoutes = 1,
+            originHeadingDegrees = originHeadingDegrees
         )
         return options.first()
     }
@@ -54,7 +56,8 @@ object RouteEngine {
         allowHighways: Boolean,
         allowFerries: Boolean,
         allowTolls: Boolean,
-        maxRoutes: Int = 3
+        maxRoutes: Int = 3,
+        originHeadingDegrees: Float? = null
     ): List<ComputedRoute> = withContext(Dispatchers.IO) {
         val desiredCount = maxRoutes.coerceIn(1, 3)
         if (stops.size < 2) {
@@ -80,7 +83,8 @@ object RouteEngine {
             allowFerries = allowFerries,
             allowTolls = allowTolls,
             alternates = (desiredCount - 1).coerceAtLeast(0),
-            shortest = false
+            shortest = false,
+            originHeadingDegrees = originHeadingDegrees
         )
         primaryValhalla.forEach { addIfDistinct(collected, it) }
 
@@ -210,17 +214,22 @@ object RouteEngine {
         allowTolls: Boolean,
         alternates: Int = 0,
         shortest: Boolean = false,
-        summaryOverride: String? = null
+        summaryOverride: String? = null,
+        originHeadingDegrees: Float? = null
     ): List<ComputedRoute> {
         var conn: HttpURLConnection? = null
         return try {
             val locationsArr = JSONArray()
-            stops.forEach { (lat, lon) ->
+            stops.forEachIndexed { idx, (lat, lon) ->
                 locationsArr.put(
                     JSONObject().apply {
                         put("lat", lat)
                         put("lon", lon)
                         put("radius", 2500) // Allow snapping near backcountry lakes/trailheads
+                        if (idx == 0 && originHeadingDegrees != null && originHeadingDegrees.isFinite()) {
+                            put("heading", ((originHeadingDegrees % 360f) + 360f) % 360f)
+                            put("heading_tolerance", 50)
+                        }
                     }
                 )
             }
@@ -246,8 +255,8 @@ object RouteEngine {
 
             conn = (URL(VALHALLA_URL).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 8_000
-                readTimeout = 12_000
+                connectTimeout = 6_000
+                readTimeout = 9_000
                 doOutput = true
                 setRequestProperty("User-Agent", USER_AGENT)
                 setRequestProperty("Content-Type", "application/json")

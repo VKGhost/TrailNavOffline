@@ -50,13 +50,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val navigationMode: StateFlow<NavigationViewMode> = repo.navigationMode
     val downloadStates: StateFlow<Map<String, PackDownloadState>> = repo.downloadStates
 
-    val liveNavigation: StateFlow<LiveNavigationState?> = combine(
-        repo.telemetry,
-        repo.activeDestination,
-        repo.activeRoute
-    ) { telemetry, dest, route ->
-        NavigationGuidance.computeLiveState(telemetry, dest, route)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val liveNavigation: StateFlow<LiveNavigationState?> = repo.liveNavigation
     val cameraCommands: SharedFlow<MapCameraCommand> = repo.cameraCommands
     val statusMessages: SharedFlow<String> = repo.statusMessages
 

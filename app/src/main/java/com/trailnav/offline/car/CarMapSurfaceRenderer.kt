@@ -21,6 +21,7 @@ import com.trailnav.offline.data.db.WaypointEntity
 import com.trailnav.offline.data.maps.MapStyleBuilder
 import com.trailnav.offline.data.model.ActiveDestination
 import com.trailnav.offline.data.model.ComputedRoute
+import com.trailnav.offline.data.model.LiveNavigationState
 import com.trailnav.offline.data.model.NavigationViewMode
 import com.trailnav.offline.data.model.RoutePreviewState
 import com.trailnav.offline.data.model.TelemetryState
@@ -44,6 +45,7 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
+import kotlin.math.abs
 
 /**
  * Renders the live offline MapLibre map onto the Android Auto head unit surface via
@@ -51,6 +53,7 @@ import org.maplibre.android.maps.Style
  *
  * Automatically enters 3D tilted course-up Driving Navigation Mode whenever navigation
  * is started (from either Android Auto or the phone), and supports Overview route framing.
+ * Hardened against wireless Android Auto disconnects and mid-handshake surface teardown.
  */
 class CarMapSurfaceRenderer(
     private val carContext: CarContext,
@@ -59,6 +62,10 @@ class CarMapSurfaceRenderer(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    @Volatile
+    private var isDestroyed: Boolean = false
+    private var onSurfaceUiReady: (() -> Unit)? = null
 
     private var virtualDisplay: VirtualDisplay? = null
     private var presentation: CarMapPresentation? = null
@@ -74,6 +81,7 @@ class CarMapSurfaceRenderer(
 
     private var lastVisibleArea: Rect? = null
     private var lastStableArea: Rect? = null
+    private var lastNotifiedVisibleSize: Pair<Int, Int>? = null
     private var latestTracks: List<TrackRenderData> = emptyList()
     private var latestWaypoints: List<WaypointEntity> = emptyList()
     private var latestConnectWaypoints: Boolean = false
@@ -81,19 +89,63 @@ class CarMapSurfaceRenderer(
     private var lastObservedNavMode: NavigationViewMode = NavigationViewMode.OVERVIEW
     private var lastFramedPreviewKey: String? = null
 
+    fun setOnSurfaceUiReadyListener(listener: (() -> Unit)?) {
+        onSurfaceUiReady = listener
+    }
+
     fun attachToHost() {
-        MapLibre.getInstance(carContext.applicationContext)
-        carContext.getCarService(AppManager::class.java).setSurfaceCallback(this)
+        runCatching {
+            MapLibre.getInstance(carContext.applicationContext)
+            carContext.getCarService(AppManager::class.java).setSurfaceCallback(this)
+        }.onFailure {
+            Log.w(TAG, "Failed to attach surface callback to host: ${it.message}")
+        }
+    }
+
+    override fun onStart(owner: LifecycleOwner) {
+        mainHandler.post {
+            if (!isDestroyed) {
+                runCatching { mapView?.onStart() }
+            }
+        }
+    }
+
+    override fun onResume(owner: LifecycleOwner) {
+        mainHandler.post {
+            if (!isDestroyed) {
+                runCatching {
+                    mapView?.onStart()
+                    mapView?.onResume()
+                }
+            }
+        }
+    }
+
+    override fun onPause(owner: LifecycleOwner) {
+        mainHandler.post {
+            runCatching { mapView?.onPause() }
+        }
     }
 
     override fun onDestroy(owner: LifecycleOwner) {
+        isDestroyed = true
+        onSurfaceUiReady = null
+        mainHandler.removeCallbacksAndMessages(null)
+        runCatching {
+            carContext.getCarService(AppManager::class.java).setSurfaceCallback(null)
+        }
         releaseSurface()
         scope.cancel()
     }
 
     override fun onSurfaceAvailable(surfaceContainer: SurfaceContainer) {
         mainHandler.post {
+            if (isDestroyed) return@post
             val surface = surfaceContainer.surface ?: return@post
+            if (!surface.isValid) {
+                Log.w(TAG, "Ignoring invalid Android Auto surface during disconnect/reconnect")
+                return@post
+            }
             val width = surfaceContainer.width.coerceAtLeast(1)
             val height = surfaceContainer.height.coerceAtLeast(1)
             val dpi = surfaceContainer.dpi.coerceAtLeast(120)
@@ -102,39 +154,56 @@ class CarMapSurfaceRenderer(
             surfaceWidth = width
             surfaceHeight = height
 
-            val displayManager = carContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-            val vd = displayManager.createVirtualDisplay(
-                "TrailNavCarDisplay",
-                width,
-                height,
-                dpi,
-                surface,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-            )
-            virtualDisplay = vd
+            val created = runCatching {
+                val displayManager = carContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+                val vd = displayManager.createVirtualDisplay(
+                    "TrailNavCarDisplay",
+                    width,
+                    height,
+                    dpi,
+                    surface,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+                )
+                virtualDisplay = vd
 
-            val pres = CarMapPresentation(carContext, vd.display) { createdMapView, createdHud ->
-                mapView = createdMapView
-                telemetryOverlay = createdHud
-                createdHud.update(repository.telemetry.value, repository.settings.value)
-                createdHud.applySafeAreas(lastVisibleArea, lastStableArea, surfaceWidth, surfaceHeight)
-                createdMapView.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-                    if (v.width > 0 && v.height > 0) {
-                        surfaceWidth = v.width
-                        surfaceHeight = v.height
-                        telemetryOverlay?.applySafeAreas(lastVisibleArea, lastStableArea, v.width, v.height)
+                val pres = CarMapPresentation(carContext, vd.display) { createdMapView, createdHud ->
+                    if (isDestroyed) return@CarMapPresentation
+                    mapView = createdMapView
+                    telemetryOverlay = createdHud
+                    createdHud.update(repository.telemetry.value, repository.settings.value)
+                    createdHud.applySafeAreas(lastVisibleArea, lastStableArea, surfaceWidth, surfaceHeight)
+                    createdMapView.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                        if (v.width > 0 && v.height > 0) {
+                            surfaceWidth = v.width
+                            surfaceHeight = v.height
+                            telemetryOverlay?.applySafeAreas(lastVisibleArea, lastStableArea, v.width, v.height)
+                        }
+                    }
+                    runCatching {
+                        createdMapView.onCreate(null)
+                        createdMapView.onStart()
+                        createdMapView.onResume()
+                        createdMapView.getMapAsync { map ->
+                            if (!isDestroyed) {
+                                configureCarMap(map)
+                            }
+                        }
+                    }.onFailure { err ->
+                        Log.w(TAG, "MapView initialization failed on car surface: ${err.message}")
                     }
                 }
-                createdMapView.onCreate(null)
-                createdMapView.onStart()
-                createdMapView.onResume()
-                createdMapView.getMapAsync { map ->
-                    configureCarMap(map)
-                }
+                presentation = pres
+                pres.show()
+                true
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to bind Android Auto MapLibre surface: ${err.message}")
+                releaseSurface()
+            }.getOrDefault(false)
+
+            if (created) {
+                Log.i(TAG, "Android Auto MapLibre surface ready (${width}x${height} @ ${dpi}dpi)")
+                onSurfaceUiReady?.invoke()
             }
-            presentation = pres
-            pres.show()
-            Log.i(TAG, "Android Auto MapLibre surface ready (${width}x${height} @ ${dpi}dpi)")
         }
     }
 
@@ -144,13 +213,27 @@ class CarMapSurfaceRenderer(
 
     override fun onVisibleAreaChanged(visibleArea: Rect) {
         mainHandler.post {
+            if (isDestroyed) return@post
             lastVisibleArea = Rect(visibleArea)
             applySafeAreaUpdate()
+
+            // When Coolwalk transitions from dashboard tile -> full-screen (or initializes visible area),
+            // nudge the Car Screen once so ActionStrip & MapActionStrip buttons bind immediately.
+            val newSize = visibleArea.width() to visibleArea.height()
+            val prevSize = lastNotifiedVisibleSize
+            val changedMeaningfully = prevSize == null ||
+                abs(newSize.first - prevSize.first) >= 48 ||
+                abs(newSize.second - prevSize.second) >= 48
+            if (changedMeaningfully && newSize.first > 0 && newSize.second > 0) {
+                lastNotifiedVisibleSize = newSize
+                onSurfaceUiReady?.invoke()
+            }
         }
     }
 
     override fun onStableAreaChanged(stableArea: Rect) {
         mainHandler.post {
+            if (isDestroyed) return@post
             lastStableArea = Rect(stableArea)
             applySafeAreaUpdate()
         }
@@ -173,7 +256,8 @@ class CarMapSurfaceRenderer(
                 telemetry = repository.telemetry.value,
                 dest = dest,
                 route = repository.activeRoute.value,
-                durationMs = 300
+                liveNav = repository.liveNavigation.value,
+                durationMs = 260
             )
         } else {
             applyBaseVisiblePadding(map)
@@ -223,7 +307,8 @@ class CarMapSurfaceRenderer(
                     telemetry = repository.telemetry.value,
                     dest = dest,
                     route = repository.activeRoute.value,
-                    durationMs = 550
+                    liveNav = repository.liveNavigation.value,
+                    durationMs = 450
                 )
             }
         }
@@ -236,7 +321,14 @@ class CarMapSurfaceRenderer(
             val t = repository.telemetry.value
             val dest = repository.activeDestination.value
             if (dest != null && repository.navigationMode.value == NavigationViewMode.DRIVING) {
-                animateDrivingCamera(map, t, dest, repository.activeRoute.value, durationMs = 450)
+                animateDrivingCamera(
+                    map = map,
+                    telemetry = t,
+                    dest = dest,
+                    route = repository.activeRoute.value,
+                    liveNav = repository.liveNavigation.value,
+                    durationMs = 350
+                )
             } else {
                 val pad = computeBasePadding()
                 runCatching {
@@ -250,7 +342,7 @@ class CarMapSurfaceRenderer(
                                 .padding(pad[0], pad[1], pad[2], pad[3])
                                 .build()
                         ),
-                        450
+                        400
                     )
                 }
             }
@@ -272,7 +364,7 @@ class CarMapSurfaceRenderer(
                             .padding(pad[0], pad[1], pad[2], pad[3])
                             .build()
                     ),
-                    500
+                    450
                 )
             }
         }
@@ -293,7 +385,14 @@ class CarMapSurfaceRenderer(
 
         if (dest != null && mode == NavigationViewMode.DRIVING) {
             followGps = true
-            animateDrivingCamera(map, t, dest, repository.activeRoute.value, durationMs = 0)
+            animateDrivingCamera(
+                map = map,
+                telemetry = t,
+                dest = dest,
+                route = repository.activeRoute.value,
+                liveNav = repository.liveNavigation.value,
+                durationMs = 0
+            )
         } else {
             val pad = computeBasePadding()
             map.cameraPosition = CameraPosition.Builder()
@@ -328,6 +427,7 @@ class CarMapSurfaceRenderer(
                         appliedStyleJson = json
                         loadedStyle = null
                         map.setStyle(Style.Builder().fromJson(json)) { style ->
+                            if (isDestroyed) return@setStyle
                             MapOverlayRenderer.ensureOverlayLayers(style)
                             MapOverlayRenderer.updateTracks(style, latestTracks)
                             MapOverlayRenderer.updateWaypoints(style, latestWaypoints, latestConnectWaypoints)
@@ -338,7 +438,8 @@ class CarMapSurfaceRenderer(
                                 ?.filterIndexed { idx, _ -> idx != preview.selectedIndex }
                                 .orEmpty()
                             val telemetry = repository.telemetry.value
-                            val liveNav = NavigationGuidance.computeLiveState(telemetry, dest, route)
+                            val liveNav = repository.liveNavigation.value
+                                ?: NavigationGuidance.computeLiveState(telemetry, dest, route)
                             val arrowHeading = if (telemetry.speedMps > 1.2f) {
                                 telemetry.bearingDegrees
                             } else {
@@ -372,18 +473,26 @@ class CarMapSurfaceRenderer(
                 combine(
                     repository.activeDestination,
                     repository.activeRoute,
+                    repository.liveNavigation,
                     repository.routePreview,
                     repository.navigationMode,
                     repository.telemetry
-                ) { dest, route, preview, navMode, telemetry ->
-                    CarNavRenderState(dest, route, preview, navMode, telemetry)
+                ) { values ->
+                    CarNavRenderState(
+                        destination = values[0] as ActiveDestination?,
+                        route = values[1] as ComputedRoute?,
+                        liveNav = values[2] as LiveNavigationState?,
+                        routePreview = values[3] as RoutePreviewState?,
+                        navMode = values[4] as NavigationViewMode,
+                        telemetry = values[5] as TelemetryState
+                    )
                 }.collect { state ->
                     val dest = state.destination
                     val route = state.route
                     val preview = state.routePreview
                     val navMode = state.navMode
                     val telemetry = state.telemetry
-                    val liveNav = NavigationGuidance.computeLiveState(telemetry, dest, route)
+                    val liveNav = state.liveNav ?: NavigationGuidance.computeLiveState(telemetry, dest, route)
                     val arrowHeading = if (telemetry.speedMps > 1.2f) {
                         telemetry.bearingDegrees
                     } else {
@@ -424,7 +533,7 @@ class CarMapSurfaceRenderer(
                     // Whenever a new destination is started (from Phone OR Auto), force Auto into active driving follow
                     if (destChanged && dest != null && navMode == NavigationViewMode.DRIVING) {
                         followGps = true
-                        animateDrivingCamera(map, telemetry, dest, route, durationMs = 550)
+                        animateDrivingCamera(map, telemetry, dest, route, liveNav, durationMs = 450)
                         return@collect
                     }
 
@@ -438,7 +547,7 @@ class CarMapSurfaceRenderer(
                     // Transition back to Driving Mode from Overview
                     if (modeChanged && navMode == NavigationViewMode.DRIVING && dest != null) {
                         followGps = true
-                        animateDrivingCamera(map, telemetry, dest, route, durationMs = 550)
+                        animateDrivingCamera(map, telemetry, dest, route, liveNav, durationMs = 450)
                         return@collect
                     }
 
@@ -462,7 +571,7 @@ class CarMapSurfaceRenderer(
                                         .padding(pad[0], pad[1], pad[2], pad[3])
                                         .build()
                                 ),
-                                500
+                                450
                             )
                         }
                         return@collect
@@ -473,7 +582,7 @@ class CarMapSurfaceRenderer(
                     }
 
                     if (dest != null && navMode == NavigationViewMode.DRIVING) {
-                        animateDrivingCamera(map, telemetry, dest, route, durationMs = 450)
+                        animateDrivingCamera(map, telemetry, dest, route, liveNav, durationMs = 300)
                     } else if (telemetry.hasFix) {
                         runCatching {
                             map.animateCamera(
@@ -483,7 +592,7 @@ class CarMapSurfaceRenderer(
                                         telemetry.longitude.coerceIn(-180.0, 180.0)
                                     )
                                 ),
-                                400
+                                280
                             )
                         }
                     }
@@ -497,14 +606,15 @@ class CarMapSurfaceRenderer(
         telemetry: TelemetryState,
         dest: ActiveDestination,
         route: ComputedRoute?,
+        liveNav: LiveNavigationState?,
         durationMs: Int
     ) {
         if (!telemetry.latitude.isFinite() || !telemetry.longitude.isFinite()) return
-        val liveNav = NavigationGuidance.computeLiveState(telemetry, dest, route)
+        val effectiveNav = liveNav ?: NavigationGuidance.computeLiveState(telemetry, dest, route)
         val arrowHeading = if (telemetry.speedMps > 1.2f) {
             telemetry.bearingDegrees
         } else {
-            liveNav?.targetBearingDegrees
+            effectiveNav?.targetBearingDegrees
         }
         val courseBearing = (arrowHeading ?: telemetry.bearingDegrees).toDouble()
         val speedKmh = telemetry.speedMps * 3.6f
@@ -574,7 +684,7 @@ class CarMapSurfaceRenderer(
                         .padding(pad[0], pad[1], pad[2], pad[3])
                         .build()
                 }
-                map.animateCamera(CameraUpdateFactory.newCameraPosition(targetPos), 600)
+                map.animateCamera(CameraUpdateFactory.newCameraPosition(targetPos), 550)
             }
         }
     }
@@ -620,7 +730,7 @@ class CarMapSurfaceRenderer(
                                 .padding(pad[0], pad[1], pad[2], pad[3])
                                 .build()
                         ),
-                        550
+                        500
                     )
                 }
             }
@@ -681,6 +791,7 @@ class CarMapSurfaceRenderer(
     private data class CarNavRenderState(
         val destination: ActiveDestination?,
         val route: ComputedRoute?,
+        val liveNav: LiveNavigationState?,
         val routePreview: RoutePreviewState?,
         val navMode: NavigationViewMode,
         val telemetry: TelemetryState

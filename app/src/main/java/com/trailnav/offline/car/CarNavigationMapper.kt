@@ -148,15 +148,12 @@ object CarNavigationMapper {
 
         val following = liveNav.followingInstruction
         if (liveNav.isRoadRoute && !following.isNullOrBlank()) {
-            val nextIcon = CarIcon.Builder(
-                IconCompat.createWithResource(carContext, R.drawable.ic_maneuver_straight)
-            ).build()
+            val nextManeuver = toCarManeuver(
+                carContext,
+                liveNav.followingManeuverType ?: NavigationGuidance.MANEUVER_STRAIGHT
+            )
             val nextStep = Step.Builder(following)
-                .setManeuver(
-                    Maneuver.Builder(Maneuver.TYPE_STRAIGHT)
-                        .setIcon(nextIcon)
-                        .build()
-                )
+                .setManeuver(nextManeuver)
                 .build()
             builder.setNextStep(nextStep)
         }
