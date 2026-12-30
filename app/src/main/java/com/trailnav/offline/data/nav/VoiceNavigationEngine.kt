@@ -11,6 +11,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import com.trailnav.offline.data.model.ActiveDestination
+import com.trailnav.offline.data.model.AppLanguages
 import com.trailnav.offline.data.model.LiveNavigationState
 import com.trailnav.offline.data.model.UnitSystem
 import kotlinx.coroutines.CoroutineScope
@@ -52,16 +53,18 @@ class VoicePromptPlanner {
         routeKey: String,
         destination: ActiveDestination,
         liveNav: LiveNavigationState,
-        units: UnitSystem
+        units: UnitSystem,
+        languageCode: String = "en"
     ): String? {
         if (activeRouteKey != routeKey) {
             reset(routeKey)
         }
+        val strings = LocalizedVoiceTemplates.forLanguage(languageCode)
 
         if (!liveNav.isRoadRoute) {
             if (liveNav.nextManeuverType == NavigationGuidance.MANEUVER_ARRIVE && !arrivalAnnounced) {
                 arrivalAnnounced = true
-                return "You have arrived at ${destination.name}."
+                return strings.arrivedAt(destination.name)
             }
             return null
         }
@@ -76,7 +79,7 @@ class VoicePromptPlanner {
         if (isArrivalManeuver && liveNav.distanceToNextTurnMeters <= 45.0) {
             if (!arrivalAnnounced) {
                 arrivalAnnounced = true
-                return "You have arrived at ${destination.name}."
+                return strings.arrivedAt(destination.name)
             }
             return null
         }
@@ -100,23 +103,23 @@ class VoicePromptPlanner {
                 else -> Tier.FAR
             }
             announcedTiersForManeuver.add(tier)
-            val distPhrase = formatSpokenDistance(dist, units)
-            return "In $distPhrase, $instruction."
+            val distPhrase = formatSpokenDistance(dist, units, languageCode)
+            return strings.inDistance(distPhrase, instruction)
         }
 
         val tierAndPhrase: Pair<Tier, String>? = when (units) {
             UnitSystem.METRIC -> when {
-                dist <= 50.0 -> Tier.NOW to "$instruction now."
-                dist in 50.0..160.0 -> Tier.NEAR to "In ${formatSpokenDistance(dist, units)}, $instruction."
-                dist in 200.0..420.0 -> Tier.APPROACH to "In 300 meters, $instruction."
-                dist in 850.0..1200.0 -> Tier.FAR to "In 1 kilometer, $instruction."
+                dist <= 50.0 -> Tier.NOW to strings.turnNow(instruction)
+                dist in 50.0..160.0 -> Tier.NEAR to strings.inDistance(formatSpokenDistance(dist, units, languageCode), instruction)
+                dist in 200.0..420.0 -> Tier.APPROACH to strings.inDistance(strings.meters(300), instruction)
+                dist in 850.0..1200.0 -> Tier.FAR to strings.inDistance(strings.oneKilometer, instruction)
                 else -> null
             }
             UnitSystem.IMPERIAL -> when {
-                dist <= 50.0 -> Tier.NOW to "$instruction now."
-                dist in 50.0..150.0 -> Tier.NEAR to "In ${formatSpokenDistance(dist, units)}, $instruction."
-                dist in 200.0..380.0 -> Tier.APPROACH to "In 1000 feet, $instruction."
-                dist in 700.0..950.0 -> Tier.FAR to "In half a mile, $instruction."
+                dist <= 50.0 -> Tier.NOW to strings.turnNow(instruction)
+                dist in 50.0..150.0 -> Tier.NEAR to strings.inDistance(formatSpokenDistance(dist, units, languageCode), instruction)
+                dist in 200.0..380.0 -> Tier.APPROACH to strings.inDistance(strings.feet(1000), instruction)
+                dist in 700.0..950.0 -> Tier.FAR to strings.inDistance(strings.halfMile, instruction)
                 else -> null
             }
         }
@@ -130,55 +133,41 @@ class VoicePromptPlanner {
         destination: ActiveDestination,
         liveNav: LiveNavigationState?,
         units: UnitSystem,
-        isRecalculated: Boolean
+        isRecalculated: Boolean,
+        languageCode: String = "en"
     ): String {
+        val strings = LocalizedVoiceTemplates.forLanguage(languageCode)
         val prefix = if (isRecalculated) {
-            "Route recalculated."
+            strings.recalculated
         } else {
-            "Starting navigation to ${destination.name}."
+            strings.startNav(destination.name)
         }
         if (liveNav == null) return prefix
         if (!liveNav.isRoadRoute) {
-            val distPhrase = formatSpokenDistance(liveNav.remainingDistanceMeters, units)
-            return "$prefix Direct off-road guidance, $distPhrase to destination."
+            val distPhrase = formatSpokenDistance(liveNav.remainingDistanceMeters, units, languageCode)
+            return "$prefix ${strings.directOffRoad(distPhrase)}"
         }
         val cue = cleanInstruction(liveNav.nextInstruction)
         if (cue.isBlank()) return prefix
-        val distPhrase = formatSpokenDistance(liveNav.distanceToNextTurnMeters, units)
+        val distPhrase = formatSpokenDistance(liveNav.distanceToNextTurnMeters, units, languageCode)
         return if (liveNav.distanceToNextTurnMeters <= 45.0) {
             "$prefix $cue."
         } else {
-            "$prefix In $distPhrase, $cue."
+            "$prefix ${strings.inDistance(distPhrase, cue)}"
         }
     }
 
     companion object {
-        fun formatSpokenDistance(meters: Double, units: UnitSystem): String {
-            val safe = if (meters.isFinite() && meters >= 0.0) meters else 0.0
-            return when (units) {
-                UnitSystem.METRIC -> when {
-                    safe >= 1500.0 -> String.format(Locale.US, "%.1f kilometers", safe / 1000.0)
-                    safe >= 950.0 -> "1 kilometer"
-                    safe >= 100.0 -> "${((safe / 50.0).roundToInt() * 50)} meters"
-                    else -> "${((safe / 10.0).roundToInt() * 10).coerceAtLeast(10)} meters"
-                }
-                UnitSystem.IMPERIAL -> {
-                    val miles = safe / 1609.344
-                    when {
-                        miles >= 1.5 -> String.format(Locale.US, "%.1f miles", miles)
-                        miles >= 0.9 -> "1 mile"
-                        miles >= 0.45 -> "half a mile"
-                        else -> {
-                            val feet = ((safe * 3.28084) / 50.0).roundToInt() * 50
-                            "${feet.coerceAtLeast(50)} feet"
-                        }
-                    }
-                }
-            }
+        fun formatSpokenDistance(
+            meters: Double,
+            units: UnitSystem,
+            languageCode: String = "en"
+        ): String {
+            return LocalizedVoiceTemplates.formatSpokenDistance(meters, units, languageCode)
         }
 
         private fun cleanInstruction(raw: String): String {
-            return raw.trim().trimEnd('.')
+            return raw.trim().trimEnd('.', '。')
         }
     }
 }
@@ -204,6 +193,8 @@ class VoiceNavigationEngine(context: Context) {
     private var pendingSpeech: String? = null
     @Volatile
     private var enabled = true
+    @Volatile
+    private var activeLanguageCode: String = AppLanguages.SYSTEM_CODE
 
     private val navSpeechAudioAttributes: AudioAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
@@ -234,12 +225,7 @@ class VoiceNavigationEngine(context: Context) {
                     val engine = tts
                     if (engine != null) {
                         engine.setAudioAttributes(navSpeechAudioAttributes)
-                        val langResult = engine.setLanguage(Locale.getDefault())
-                        if (langResult == TextToSpeech.LANG_MISSING_DATA ||
-                            langResult == TextToSpeech.LANG_NOT_SUPPORTED
-                        ) {
-                            engine.setLanguage(Locale.US)
-                        }
+                        applyTtsLocale(engine, activeLanguageCode)
                         engine.setSpeechRate(1.02f)
                         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                             override fun onStart(utteranceId: String?) = Unit
@@ -279,6 +265,49 @@ class VoiceNavigationEngine(context: Context) {
         }
     }
 
+    /**
+     * Switches the offline TextToSpeech voice language dynamically.
+     * Returns `true` if the device TTS engine supports the requested locale, or `false`
+     * if it fell back to the device default / English voice.
+     */
+    fun setLanguageCode(languageCode: String): Boolean {
+        activeLanguageCode = languageCode
+        val engine = tts
+        if (!ttsReady || engine == null) return true
+        return applyTtsLocale(engine, languageCode)
+    }
+
+    private fun applyTtsLocale(engine: TextToSpeech, languageCode: String): Boolean {
+        val resolved = AppLanguages.resolveEffective(languageCode)
+        val exactLocale = resolved.toLocale()
+        val exactResult = runCatching { engine.setLanguage(exactLocale) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+        if (exactResult != TextToSpeech.LANG_MISSING_DATA && exactResult != TextToSpeech.LANG_NOT_SUPPORTED) {
+            return true
+        }
+        // Try language-only fallback (e.g. "fr" if "fr-FR" voice isn't installed)
+        val langOnly = Locale(exactLocale.language)
+        val langOnlyResult = runCatching { engine.setLanguage(langOnly) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+        if (langOnlyResult != TextToSpeech.LANG_MISSING_DATA && langOnlyResult != TextToSpeech.LANG_NOT_SUPPORTED) {
+            return true
+        }
+        // Final fallback to system default or US English
+        val defaultResult = runCatching { engine.setLanguage(Locale.getDefault()) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+        if (defaultResult == TextToSpeech.LANG_MISSING_DATA || defaultResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+            runCatching { engine.setLanguage(Locale.US) }
+        }
+        Log.w(TAG, "TTS voice data unavailable for ${resolved.code}; using fallback voice")
+        return false
+    }
+
+    fun testVoice(units: UnitSystem) {
+        val strings = LocalizedVoiceTemplates.forLanguage(activeLanguageCode)
+        val phrase = strings.sampleTest(units)
+        scope.launch {
+            playSynthesizedChimeInternal()
+            speak(phrase, flush = true)
+        }
+    }
+
     fun resetNavigationState(routeKey: String? = null) {
         planner.reset(routeKey)
     }
@@ -314,7 +343,8 @@ class VoiceNavigationEngine(context: Context) {
             destination = destination,
             liveNav = liveNav,
             units = units,
-            isRecalculated = isRecalculated
+            isRecalculated = isRecalculated,
+            languageCode = activeLanguageCode
         )
         scope.launch {
             if (playChimeFirst) {
@@ -331,7 +361,13 @@ class VoiceNavigationEngine(context: Context) {
         units: UnitSystem
     ) {
         if (!enabled) return
-        val prompt = planner.nextSpokenPrompt(routeKey, destination, liveNav, units) ?: return
+        val prompt = planner.nextSpokenPrompt(
+            routeKey = routeKey,
+            destination = destination,
+            liveNav = liveNav,
+            units = units,
+            languageCode = activeLanguageCode
+        ) ?: return
         speak(prompt, flush = true)
     }
 

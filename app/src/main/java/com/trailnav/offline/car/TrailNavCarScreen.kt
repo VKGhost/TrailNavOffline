@@ -18,6 +18,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import com.trailnav.offline.R
 import com.trailnav.offline.data.model.ActiveDestination
+import com.trailnav.offline.data.model.AppLocaleHelper
 import com.trailnav.offline.data.model.AppSettings
 import com.trailnav.offline.data.model.ComputedRoute
 import com.trailnav.offline.data.model.LiveNavigationState
@@ -179,7 +180,8 @@ class TrailNavCarScreen(
                     navMode = navMode,
                     telemetry = telemetry,
                     units = settings.unitSystem,
-                    voiceEnabled = settings.voiceNavigationEnabled
+                    voiceEnabled = settings.voiceNavigationEnabled,
+                    languageCode = settings.appLanguageCode
                 )
             }.collect { snapshot ->
                 handleStateUpdate(snapshot)
@@ -246,6 +248,8 @@ class TrailNavCarScreen(
             append(snapshot.units)
             append('|')
             append(snapshot.voiceEnabled)
+            append('|')
+            append(snapshot.languageCode)
             append('|')
             append(liveNav?.upcomingManeuverIndex)
             append('|')
@@ -327,7 +331,9 @@ class TrailNavCarScreen(
         val dest = repository.activeDestination.value
         val route = repository.activeRoute.value
         val isComputingRoute = repository.isComputingRoute.value
-        val units = repository.settings.value.unitSystem
+        val settings = repository.settings.value
+        val units = settings.unitSystem
+        val resCtx = AppLocaleHelper.localizedContext(carContext, settings.appLanguageCode)
         val liveNav = repository.liveNavigation.value
             ?: NavigationGuidance.computeLiveState(telemetry, dest, route)
         val isNavigating = dest != null && repository.routePreview.value == null
@@ -339,7 +345,7 @@ class TrailNavCarScreen(
             )
             .apply {
                 if (!isNavigating) {
-                    setTitle(carContext.getString(R.string.car_search))
+                    setTitle(resCtx.getString(R.string.car_search))
                 }
             }
             .applyPersistentIfSupported()
@@ -379,15 +385,16 @@ class TrailNavCarScreen(
             .setOnClickListener {
                 val starting = !repository.telemetry.value.isRecording
                 LocationTrackingService.toggleRecording(carContext)
+                val toastCtx = AppLocaleHelper.localizedContext(carContext, repository.settings.value.appLanguageCode)
                 CarToast.makeText(
                     carContext,
-                    if (starting) "Recording GPX track" else "Stopped GPX recording",
+                    toastCtx.getString(if (starting) R.string.car_recording_gpx else R.string.car_stopped_gpx),
                     CarToast.LENGTH_SHORT
                 ).show()
             }
             .build()
 
-        val voiceEnabled = repository.settings.value.voiceNavigationEnabled
+        val voiceEnabled = settings.voiceNavigationEnabled
         val voiceIcon = CarIcon.Builder(
             IconCompat.createWithResource(
                 carContext,
@@ -404,9 +411,10 @@ class TrailNavCarScreen(
             .setOnClickListener {
                 repository.toggleVoiceNavigation()
                 val nowOn = repository.settings.value.voiceNavigationEnabled
+                val toastCtx = AppLocaleHelper.localizedContext(carContext, repository.settings.value.appLanguageCode)
                 CarToast.makeText(
                     carContext,
-                    if (nowOn) "Voice navigation ON" else "Voice navigation muted",
+                    toastCtx.getString(if (nowOn) R.string.car_voice_on else R.string.car_voice_muted),
                     CarToast.LENGTH_SHORT
                 ).show()
                 invalidate()
@@ -418,11 +426,12 @@ class TrailNavCarScreen(
                 CarIcon.Builder(IconCompat.createWithResource(carContext, R.drawable.ic_car_close))
                     .build()
             )
-            .setTitle(carContext.getString(R.string.car_exit_nav))
+            .setTitle(resCtx.getString(R.string.car_exit_nav))
             .applyPersistentIfSupported()
             .setOnClickListener {
                 repository.clearActiveDestination()
-                CarToast.makeText(carContext, "Navigation ended", CarToast.LENGTH_SHORT).show()
+                val toastCtx = AppLocaleHelper.localizedContext(carContext, repository.settings.value.appLanguageCode)
+                CarToast.makeText(carContext, toastCtx.getString(R.string.car_nav_ended), CarToast.LENGTH_SHORT).show()
             }
             .build()
 
@@ -549,7 +558,8 @@ class TrailNavCarScreen(
         val navMode: NavigationViewMode,
         val telemetry: TelemetryState,
         val units: UnitSystem,
-        val voiceEnabled: Boolean
+        val voiceEnabled: Boolean,
+        val languageCode: String
     )
 
     companion object {

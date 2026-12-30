@@ -63,10 +63,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.trailnav.offline.R
 import com.trailnav.offline.data.model.ActiveDestination
 import com.trailnav.offline.data.model.AppSettings
 import com.trailnav.offline.data.model.LiveNavigationState
 import com.trailnav.offline.data.model.TelemetryState
+import com.trailnav.offline.data.model.tr
 import com.trailnav.offline.data.nav.NavigationGuidance
 import com.trailnav.offline.ui.FormatUtils
 import com.trailnav.offline.ui.theme.TrailAmber
@@ -168,9 +170,9 @@ fun DrivingModeHud(
                         // Right: "In X m" + Turn instruction (or Off-Road heading & distance)
                         Column(modifier = Modifier.weight(1f)) {
                             val primaryDistanceLine = when {
-                                isComputingRoute -> "Calculating best route..."
+                                isComputingRoute -> tr(R.string.hud_calculating_route)
                                 liveNav == null -> destination.name
-                                liveNav.isRoadRoute -> "In ${FormatUtils.formatDistance(liveNav.distanceToNextTurnMeters, settings.unitSystem)}"
+                                liveNav.isRoadRoute -> tr(R.string.hud_in_distance, FormatUtils.formatDistance(liveNav.distanceToNextTurnMeters, settings.unitSystem))
                                 else -> "${FormatUtils.formatDistance(liveNav.distanceToNextTurnMeters, settings.unitSystem)} • ${FormatUtils.formatHeadingCardinal(liveNav.targetBearingDegrees)}"
                             }
                             Text(
@@ -184,7 +186,7 @@ fun DrivingModeHud(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = liveNav?.nextInstruction ?: "Navigating to ${destination.name}",
+                                text = liveNav?.nextInstruction ?: tr(R.string.hud_navigating_to, destination.name),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = TrailTextPrimary,
                                 maxLines = 2,
@@ -192,7 +194,7 @@ fun DrivingModeHud(
                             )
                             if (liveNav != null && !liveNav.isRoadRoute) {
                                 Text(
-                                    text = "Direct Off-Road Driving (No Road Route)",
+                                    text = tr(R.string.hud_direct_offroad),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TrailAmber
                                 )
@@ -212,7 +214,7 @@ fun DrivingModeHud(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "THEN",
+                                text = tr(R.string.hud_then),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TrailLime,
                                 fontWeight = FontWeight.Bold
@@ -408,7 +410,7 @@ fun DrivingModeHud(
                             colors = ButtonDefaults.buttonColors(containerColor = TrailSurface, contentColor = TrailCyan),
                             shape = RoundedCornerShape(10.dp)
                         ) {
-                            Text("Overview", style = MaterialTheme.typography.labelMedium)
+                            Text(tr(R.string.hud_overview), style = MaterialTheme.typography.labelMedium)
                         }
                         Button(
                             onClick = onExitNavigation,

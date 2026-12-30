@@ -12,6 +12,7 @@ import com.trailnav.offline.data.gpx.GpxParser
 import com.trailnav.offline.data.maps.MbTilesLocalServer
 import com.trailnav.offline.data.maps.OfflineMapManager
 import com.trailnav.offline.data.model.ActiveDestination
+import com.trailnav.offline.data.model.AppLanguages
 import com.trailnav.offline.data.model.AppSettings
 import com.trailnav.offline.data.model.ComputedRoute
 import com.trailnav.offline.data.model.LiveNavigationState
@@ -46,6 +47,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -136,6 +138,7 @@ class TrailRepository(private val context: Context) {
 
     init {
         voiceNavigationEngine.setEnabled(_settings.value.voiceNavigationEnabled)
+        syncVoiceLanguage(_settings.value)
         // Ensure any previously installed single-selection packs are all marked active & merged,
         // and auto-register any .mbtiles/.pmtiles files present in the local maps directory.
         repoScope.launch {
@@ -180,8 +183,50 @@ class TrailRepository(private val context: Context) {
             allowHighways = prefs.getBoolean(KEY_ALLOW_HIGHWAYS, true),
             allowFerries = prefs.getBoolean(KEY_ALLOW_FERRIES, true),
             allowTolls = prefs.getBoolean(KEY_ALLOW_TOLLS, true),
-            voiceNavigationEnabled = prefs.getBoolean(KEY_VOICE_NAV, true)
+            voiceNavigationEnabled = prefs.getBoolean(KEY_VOICE_NAV, true),
+            appLanguageCode = prefs.getString(KEY_APP_LANGUAGE, AppLanguages.SYSTEM_CODE) ?: AppLanguages.SYSTEM_CODE,
+            voiceLanguageCode = prefs.getString(KEY_VOICE_LANGUAGE, AppLanguages.FOLLOW_APP_CODE) ?: AppLanguages.FOLLOW_APP_CODE
         )
+    }
+
+    private fun effectiveVoiceLanguage(s: AppSettings = _settings.value) =
+        AppLanguages.resolveEffectiveVoice(s.appLanguageCode, s.voiceLanguageCode)
+
+    private fun syncVoiceLanguage(s: AppSettings = _settings.value): Boolean {
+        val eff = effectiveVoiceLanguage(s)
+        return voiceNavigationEngine.setLanguageCode(eff.code)
+    }
+
+    fun updateAppLanguage(languageCode: String) {
+        prefs.edit().putString(KEY_APP_LANGUAGE, languageCode).apply()
+        val updated = _settings.updateAndGet { it.copy(appLanguageCode = languageCode) }
+        val voiceSupported = syncVoiceLanguage(updated)
+        val effVoice = effectiveVoiceLanguage(updated)
+        if (!voiceSupported) {
+            postMessage("Install offline ${effVoice.englishName} voice data in Android TTS settings for native voice")
+        }
+        if (_activeDestination.value != null) {
+            recalculateActiveRoute()
+        }
+    }
+
+    fun updateVoiceLanguage(voiceLanguageCode: String) {
+        prefs.edit().putString(KEY_VOICE_LANGUAGE, voiceLanguageCode).apply()
+        val updated = _settings.updateAndGet { it.copy(voiceLanguageCode = voiceLanguageCode) }
+        val voiceSupported = syncVoiceLanguage(updated)
+        val effVoice = effectiveVoiceLanguage(updated)
+        if (!voiceSupported) {
+            postMessage("Install offline ${effVoice.englishName} voice data in Android TTS settings for native voice")
+        }
+        if (_activeDestination.value != null) {
+            recalculateActiveRoute()
+        }
+    }
+
+    fun testNavigationVoice() {
+        val s = _settings.value
+        syncVoiceLanguage(s)
+        voiceNavigationEngine.testVoice(s.unitSystem)
     }
 
     fun updateVoiceNavigationEnabled(enabled: Boolean) {
@@ -357,13 +402,15 @@ class TrailRepository(private val context: Context) {
                 val start = _telemetry.value
                 val s = _settings.value
                 val headingHint = if (start.speedMps >= 2.0f) start.bearingDegrees else null
+                val routeLangTag = effectiveVoiceLanguage(s).valhallaTag
                 val options = RouteEngine.computeRouteOptions(
                     stops = listOf(start.latitude to start.longitude, dest.latitude to dest.longitude),
                     allowHighways = s.allowHighways,
                     allowFerries = s.allowFerries,
                     allowTolls = s.allowTolls,
                     maxRoutes = 3,
-                    originHeadingDegrees = headingHint
+                    originHeadingDegrees = headingHint,
+                    languageTag = routeLangTag
                 )
                 // Abort if destination changed or was cancelled while computing
                 if (_activeDestination.value != dest) return@launch
@@ -424,12 +471,14 @@ class TrailRepository(private val context: Context) {
                 val start = _telemetry.value
                 val s = _settings.value
                 val headingHint = if (start.speedMps >= 2.0f) start.bearingDegrees else null
+                val routeLangTag = effectiveVoiceLanguage(s).valhallaTag
                 val route = RouteEngine.computeBestRoute(
                     stops = listOf(start.latitude to start.longitude, dest.latitude to dest.longitude),
                     allowHighways = s.allowHighways,
                     allowFerries = s.allowFerries,
                     allowTolls = s.allowTolls,
-                    originHeadingDegrees = headingHint
+                    originHeadingDegrees = headingHint,
+                    languageTag = routeLangTag
                 )
                 if (_activeDestination.value != dest) return@launch
 
@@ -1109,6 +1158,8 @@ class TrailRepository(private val context: Context) {
         private const val KEY_ALLOW_FERRIES = "allow_ferries"
         private const val KEY_ALLOW_TOLLS = "allow_tolls"
         private const val KEY_VOICE_NAV = "voice_navigation_enabled"
+        private const val KEY_APP_LANGUAGE = "app_language_code"
+        private const val KEY_VOICE_LANGUAGE = "voice_language_code"
         private const val ROUTE_PREVIEW_COUNTDOWN_SECONDS = 5
     }
 }

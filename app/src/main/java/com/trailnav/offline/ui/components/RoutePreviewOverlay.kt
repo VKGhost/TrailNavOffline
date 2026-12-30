@@ -37,8 +37,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.trailnav.offline.R
 import com.trailnav.offline.data.model.RoutePreviewState
 import com.trailnav.offline.data.model.UnitSystem
+import com.trailnav.offline.data.model.tr
 import com.trailnav.offline.ui.FormatUtils
 import com.trailnav.offline.ui.theme.TrailAmber
 import com.trailnav.offline.ui.theme.TrailBlack
@@ -102,9 +104,9 @@ fun RoutePreviewOverlay(
                         )
                         Text(
                             text = if (preview.isLoading) {
-                                "Calculating route options..."
+                                tr(R.string.preview_calculating)
                             } else {
-                                "Choose a route • Auto-starting in ${preview.secondsRemaining}s"
+                                tr(R.string.preview_choose_auto, preview.secondsRemaining)
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (preview.isLoading) TrailAmber else TrailLime
@@ -134,7 +136,7 @@ fun RoutePreviewOverlay(
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
-                            text = "Finding up to 3 routes...",
+                            text = tr(R.string.preview_finding_3),
                             style = MaterialTheme.typography.bodyMedium,
                             color = TrailTextPrimary
                         )
@@ -220,7 +222,7 @@ fun RoutePreviewOverlay(
                                             shape = RoundedCornerShape(8.dp)
                                         ) {
                                             Text(
-                                                text = "SELECTED",
+                                                text = tr(R.string.preview_selected),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = TrailCyan,
                                                 fontWeight = FontWeight.Bold,
@@ -250,7 +252,7 @@ fun RoutePreviewOverlay(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Start Navigation (${preview.secondsRemaining}s)",
+                            text = tr(R.string.preview_start_nav, preview.secondsRemaining),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.ExtraBold
                         )

@@ -16,6 +16,7 @@ import androidx.lifecycle.LifecycleOwner
 import com.trailnav.offline.R
 import com.trailnav.offline.data.db.WaypointEntity
 import com.trailnav.offline.data.gpx.GpxParser
+import com.trailnav.offline.data.model.AppLocaleHelper
 import com.trailnav.offline.data.nav.AddressSearchResult
 import com.trailnav.offline.data.repository.TrailRepository
 import kotlinx.coroutines.CoroutineScope
@@ -135,15 +136,17 @@ class CarSearchScreen(
         longitude: Double,
         waypointId: Long? = null
     ) {
-        CarToast.makeText(carContext, "Finding routes to $name...", CarToast.LENGTH_SHORT).show()
+        val resCtx = AppLocaleHelper.localizedContext(carContext, repository.settings.value.appLanguageCode)
+        CarToast.makeText(carContext, resCtx.getString(R.string.car_finding_routes, name), CarToast.LENGTH_SHORT).show()
         screenManager.popToRoot()
         repository.setActiveDestination(name, latitude, longitude, waypointId)
     }
 
     override fun onGetTemplate(): Template {
+        val resCtx = AppLocaleHelper.localizedContext(carContext, repository.settings.value.appLanguageCode)
         val builder = SearchTemplate.Builder(searchCallback)
             .setHeaderAction(Action.BACK)
-            .setSearchHint(carContext.getString(R.string.car_search_hint))
+            .setSearchHint(resCtx.getString(R.string.car_search_hint))
             .setShowKeyboardByDefault(true)
 
         if (isLoading) {
@@ -156,7 +159,7 @@ class CarSearchScreen(
         val listBuilder = ItemList.Builder()
 
         if (currentQuery.isBlank()) {
-            listBuilder.setNoItemsMessage("Type an address, lake, park, or coordinates")
+            listBuilder.setNoItemsMessage(resCtx.getString(R.string.car_search_prompt))
             savedWaypoints.take(6).forEach { wpt ->
                 val distMeters = GpxParser.haversineMeters(
                     telemetry.latitude, telemetry.longitude,

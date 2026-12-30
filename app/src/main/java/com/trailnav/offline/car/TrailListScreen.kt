@@ -23,6 +23,7 @@ import androidx.lifecycle.LifecycleOwner
 import com.trailnav.offline.R
 import com.trailnav.offline.data.db.WaypointEntity
 import com.trailnav.offline.data.gpx.GpxParser
+import com.trailnav.offline.data.model.AppLocaleHelper
 import com.trailnav.offline.data.repository.TrailRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -72,10 +73,12 @@ class TrailListScreen(
     @Suppress("DEPRECATION")
     override fun onGetTemplate(): Template {
         val telemetry = repository.telemetry.value
-        val units = repository.settings.value.unitSystem
+        val settings = repository.settings.value
+        val units = settings.unitSystem
+        val resCtx = AppLocaleHelper.localizedContext(carContext, settings.appLanguageCode)
 
         val listBuilder = ItemList.Builder()
-            .setNoItemsMessage("No saved waypoints yet. Tap Search to enter an address or coordinates.")
+            .setNoItemsMessage(resCtx.getString(R.string.car_no_waypoints))
 
         // Car templates cap list length (typically 6 items for driving safety)
         waypoints.take(6).forEach { wpt ->
@@ -100,7 +103,8 @@ class TrailListScreen(
                     .setBrowsable(false)
                     .setMetadata(Metadata.Builder().setPlace(place).build())
                     .setOnClickListener {
-                        CarToast.makeText(carContext, "Finding routes to ${wpt.name}...", CarToast.LENGTH_SHORT).show()
+                        val toastCtx = AppLocaleHelper.localizedContext(carContext, repository.settings.value.appLanguageCode)
+                        CarToast.makeText(carContext, toastCtx.getString(R.string.car_finding_routes, wpt.name), CarToast.LENGTH_SHORT).show()
                         screenManager.popToRoot()
                         repository.setActiveDestination(wpt.name, wpt.latitude, wpt.longitude, wpt.id)
                     }
@@ -113,14 +117,14 @@ class TrailListScreen(
                 CarIcon.Builder(IconCompat.createWithResource(carContext, R.drawable.ic_car_search))
                     .build()
             )
-            .setTitle(carContext.getString(R.string.car_search))
+            .setTitle(resCtx.getString(R.string.car_search))
             .setOnClickListener {
                 screenManager.push(CarSearchScreen(carContext, repository, surfaceRenderer))
             }
             .build()
 
         return PlaceListNavigationTemplate.Builder()
-            .setTitle(carContext.getString(R.string.car_trails_title))
+            .setTitle(resCtx.getString(R.string.car_trails_title))
             .setHeaderAction(Action.BACK)
             .setActionStrip(
                 ActionStrip.Builder()

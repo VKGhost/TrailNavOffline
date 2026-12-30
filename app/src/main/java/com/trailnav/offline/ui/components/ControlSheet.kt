@@ -34,11 +34,13 @@ import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.SaveAlt
@@ -83,12 +85,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.trailnav.offline.R
 import com.trailnav.offline.data.db.OfflineMapPackEntity
 import com.trailnav.offline.data.db.TrackEntity
 import com.trailnav.offline.data.db.WaypointEntity
 import com.trailnav.offline.data.gpx.GpxParser
 import com.trailnav.offline.data.maps.PmTilesRegionExtractor
 import com.trailnav.offline.data.model.ActiveDestination
+import com.trailnav.offline.data.model.AppLanguage
+import com.trailnav.offline.data.model.AppLanguages
 import com.trailnav.offline.data.model.AppSettings
 import com.trailnav.offline.data.model.ComputedRoute
 import com.trailnav.offline.data.model.CountryRegionGroup
@@ -103,6 +108,7 @@ import com.trailnav.offline.data.model.RegionalPackCatalog
 import com.trailnav.offline.data.model.RegionalPackItem
 import com.trailnav.offline.data.model.TelemetryState
 import com.trailnav.offline.data.model.UnitSystem
+import com.trailnav.offline.data.model.tr
 import com.trailnav.offline.data.nav.AddressSearchResult
 import com.trailnav.offline.data.nav.DestinationGeocoder
 import com.trailnav.offline.ui.FormatUtils
@@ -171,6 +177,9 @@ fun ControlSheetContent(
     onUpdateAllowFerries: (Boolean) -> Unit,
     onUpdateAllowTolls: (Boolean) -> Unit,
     onUpdateVoiceNavigation: (Boolean) -> Unit,
+    onUpdateAppLanguage: (String) -> Unit,
+    onUpdateVoiceLanguage: (String) -> Unit,
+    onTestNavigationVoice: () -> Unit,
     onUpdateUnits: (UnitSystem) -> Unit,
     onUpdateMapStyle: (MapStylePreset) -> Unit,
     onUpdateKeepScreenOn: (Boolean) -> Unit,
@@ -179,10 +188,10 @@ fun ControlSheetContent(
 ) {
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 3)) }
     val tabs = listOf(
-        "Maps" to Icons.Default.Map,
-        "Navigate" to Icons.Default.Navigation,
-        "Trails" to Icons.Default.Route,
-        "Settings" to Icons.Default.Settings
+        tr(R.string.tab_maps) to Icons.Default.Map,
+        tr(R.string.tab_navigate) to Icons.Default.Navigation,
+        tr(R.string.tab_trails) to Icons.Default.Route,
+        tr(R.string.tab_settings) to Icons.Default.Settings
     )
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -260,6 +269,9 @@ fun ControlSheetContent(
             )
             3 -> SettingsTab(
                 settings = settings,
+                onUpdateAppLanguage = onUpdateAppLanguage,
+                onUpdateVoiceLanguage = onUpdateVoiceLanguage,
+                onTestNavigationVoice = onTestNavigationVoice,
                 onUpdateUnits = onUpdateUnits,
                 onUpdateMapStyle = onUpdateMapStyle,
                 onUpdateKeepScreenOn = onUpdateKeepScreenOn,
@@ -669,7 +681,7 @@ private fun OfflineMapsTab(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text("Local Storage / microSD (SAF)", style = MaterialTheme.typography.titleMedium, color = TrailAmber)
+            Text(tr(R.string.maps_local_storage), style = MaterialTheme.typography.titleMedium, color = TrailAmber)
             Spacer(modifier = Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
@@ -679,7 +691,7 @@ private fun OfflineMapsTab(
                 ) {
                     Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Scan SD Folder")
+                    Text(tr(R.string.maps_scan_sd))
                 }
                 OutlinedButton(
                     onClick = onPickMapFile,
@@ -687,7 +699,7 @@ private fun OfflineMapsTab(
                 ) {
                     Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Pick Map File")
+                    Text(tr(R.string.maps_pick_file))
                 }
             }
             if (!safTreeUri.isNullOrBlank()) {
@@ -715,15 +727,15 @@ private fun OfflineMapsTab(
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "Offline Maps on Device",
+                            text = tr(R.string.maps_on_device_title),
                             style = MaterialTheme.typography.titleMedium,
                             color = TrailTextPrimary
                         )
                         Text(
                             text = if (mapPacks.isEmpty()) {
-                                "No offline maps downloaded yet. Download any country or region below."
+                                tr(R.string.maps_none_installed)
                             } else {
-                                "${mapPacks.size} map(s) active & seamlessly merged • ${FormatUtils.formatBytes(totalInstalledBytes)}"
+                                tr(R.string.maps_active_summary, mapPacks.size, FormatUtils.formatBytes(totalInstalledBytes))
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (mapPacks.isEmpty()) TrailTextSecondary else TrailLime
@@ -737,7 +749,7 @@ private fun OfflineMapsTab(
                     ) {
                         Icon(Icons.Default.Map, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Maps downloaded on this device (${mapPacks.size})")
+                        Text(tr(R.string.maps_downloaded_btn, mapPacks.size))
                     }
 
                     if (mapUpdateState.isUpdating) {
@@ -748,7 +760,7 @@ private fun OfflineMapsTab(
                         ) {
                             Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(18.dp), tint = TrailRed)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Cancel Map Update", color = TrailRed)
+                            Text(tr(R.string.maps_cancel_update_btn), color = TrailRed)
                         }
                     } else {
                         OutlinedButton(
@@ -768,7 +780,7 @@ private fun OfflineMapsTab(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Update Maps",
+                                text = tr(R.string.maps_update_btn),
                                 color = if (mapPacks.isNotEmpty()) TrailLime else TrailTextSecondary
                             )
                         }
@@ -1071,7 +1083,7 @@ private fun OfflineMapsTab(
             },
             confirmButton = {
                 TextButton(onClick = { showDownloadedMapsDialog = false }) {
-                    Text("Close")
+                    Text(tr(R.string.action_close))
                 }
             },
             dismissButton = if (mapPacks.isNotEmpty() && !mapUpdateState.isUpdating) {
@@ -1080,7 +1092,7 @@ private fun OfflineMapsTab(
                         showDownloadedMapsDialog = false
                         onUpdateAllMaps()
                     }) {
-                        Text("Update All", color = TrailLime)
+                        Text(tr(R.string.maps_update_all), color = TrailLime)
                     }
                 }
             } else {
@@ -1134,7 +1146,7 @@ private fun RegionSelectorDownloadSection(
                 )
                 Column {
                     Text(
-                        text = "Download by Country & Region (${RegionCatalog.countries.size} Countries)",
+                        text = tr(R.string.maps_download_by_country, RegionCatalog.countries.size),
                         style = MaterialTheme.typography.titleMedium,
                         color = TrailLime
                     )
@@ -1325,7 +1337,7 @@ private fun RegionSelectorDownloadSection(
         }
         AlertDialog(
             onDismissRequest = { showCountryPickerDialog = false },
-            title = { Text("Select Country (${RegionCatalog.countries.size})") },
+            title = { Text(tr(R.string.maps_select_country, RegionCatalog.countries.size)) },
             text = {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -1334,7 +1346,7 @@ private fun RegionSelectorDownloadSection(
                     OutlinedTextField(
                         value = countrySearchQuery,
                         onValueChange = { countrySearchQuery = it },
-                        placeholder = { Text("Search countries...") },
+                        placeholder = { Text(tr(R.string.maps_search_countries)) },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                         trailingIcon = if (countrySearchQuery.isNotEmpty()) {
                             {
@@ -2009,6 +2021,9 @@ private fun EditWaypointDialog(
 @Composable
 private fun SettingsTab(
     settings: AppSettings,
+    onUpdateAppLanguage: (String) -> Unit,
+    onUpdateVoiceLanguage: (String) -> Unit,
+    onTestNavigationVoice: () -> Unit,
     onUpdateUnits: (UnitSystem) -> Unit,
     onUpdateMapStyle: (MapStylePreset) -> Unit,
     onUpdateKeepScreenOn: (Boolean) -> Unit,
@@ -2018,6 +2033,24 @@ private fun SettingsTab(
     onUpdateAllowTolls: (Boolean) -> Unit,
     onUpdateVoiceNavigation: (Boolean) -> Unit
 ) {
+    var showAppLangPicker by remember { mutableStateOf(false) }
+    var showVoiceLangPicker by remember { mutableStateOf(false) }
+
+    val selectedAppLangLabel = remember(settings.appLanguageCode) {
+        if (settings.appLanguageCode == AppLanguages.SYSTEM_CODE) {
+            null
+        } else {
+            AppLanguages.findByCode(settings.appLanguageCode)?.displayLabel
+        }
+    }
+    val selectedVoiceLangLabel = remember(settings.voiceLanguageCode) {
+        if (settings.voiceLanguageCode == AppLanguages.FOLLOW_APP_CODE) {
+            null
+        } else {
+            AppLanguages.findByCode(settings.voiceLanguageCode)?.displayLabel
+        }
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxWidth()
@@ -2025,14 +2058,101 @@ private fun SettingsTab(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
-            Text("Routing Preferences", style = MaterialTheme.typography.titleMedium, color = TrailLime)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = TrailSurfaceElevated,
+                border = BorderStroke(1.2.dp, TrailCyan.copy(alpha = 0.65f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Language,
+                            contentDescription = null,
+                            tint = TrailCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "${tr(R.string.settings_language_section)} (${AppLanguages.supported.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TrailCyan
+                        )
+                    }
+
+                    // 1. App Language Selector
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showAppLangPicker = true }
+                    ) {
+                        OutlinedTextField(
+                            value = selectedAppLangLabel ?: tr(R.string.settings_system_default),
+                            onValueChange = {},
+                            readOnly = true,
+                            enabled = false,
+                            label = { Text(tr(R.string.settings_app_language)) },
+                            trailingIcon = {
+                                Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = TrailTextSecondary)
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    // 2. Navigation Voice Language Selector
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showVoiceLangPicker = true }
+                    ) {
+                        OutlinedTextField(
+                            value = selectedVoiceLangLabel ?: tr(R.string.settings_same_as_app),
+                            onValueChange = {},
+                            readOnly = true,
+                            enabled = false,
+                            label = { Text(tr(R.string.settings_voice_language)) },
+                            trailingIcon = {
+                                Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = TrailTextSecondary)
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onTestNavigationVoice,
+                        modifier = Modifier.fillMaxWidth(),
+                        border = BorderStroke(1.dp, TrailLime)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.RecordVoiceOver,
+                            contentDescription = null,
+                            tint = TrailLime,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(tr(R.string.settings_test_voice), color = TrailLime)
+                    }
+                }
+            }
+        }
+
+        item {
+            Text(tr(R.string.settings_routing_prefs), style = MaterialTheme.typography.titleMedium, color = TrailLime)
             Spacer(modifier = Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Allow Highways", style = MaterialTheme.typography.bodyMedium)
+                Text(tr(R.string.settings_allow_highways), style = MaterialTheme.typography.bodyMedium)
                 Switch(checked = settings.allowHighways, onCheckedChange = onUpdateAllowHighways)
             }
             Row(
@@ -2040,7 +2160,7 @@ private fun SettingsTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Allow Ferries", style = MaterialTheme.typography.bodyMedium)
+                Text(tr(R.string.settings_allow_ferries), style = MaterialTheme.typography.bodyMedium)
                 Switch(checked = settings.allowFerries, onCheckedChange = onUpdateAllowFerries)
             }
             Row(
@@ -2048,7 +2168,7 @@ private fun SettingsTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Allow Tolled Roads", style = MaterialTheme.typography.bodyMedium)
+                Text(tr(R.string.settings_allow_tolls), style = MaterialTheme.typography.bodyMedium)
                 Switch(checked = settings.allowTolls, onCheckedChange = onUpdateAllowTolls)
             }
             Row(
@@ -2057,9 +2177,9 @@ private fun SettingsTab(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Voice Navigation & Route Chime", style = MaterialTheme.typography.bodyMedium)
+                    Text(tr(R.string.settings_voice_nav), style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "Speak turn-by-turn distances and chime on new routes",
+                        tr(R.string.settings_voice_nav_desc),
                         style = MaterialTheme.typography.labelSmall,
                         color = TrailTextSecondary
                     )
@@ -2073,24 +2193,24 @@ private fun SettingsTab(
         }
 
         item {
-            Text("Units", style = MaterialTheme.typography.titleMedium, color = TrailAmber)
+            Text(tr(R.string.settings_units), style = MaterialTheme.typography.titleMedium, color = TrailAmber)
             Spacer(modifier = Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FilterChip(
                     selected = settings.unitSystem == UnitSystem.METRIC,
                     onClick = { onUpdateUnits(UnitSystem.METRIC) },
-                    label = { Text("Metric (km/h, m) - Default") }
+                    label = { Text(tr(R.string.settings_metric)) }
                 )
                 FilterChip(
                     selected = settings.unitSystem == UnitSystem.IMPERIAL,
                     onClick = { onUpdateUnits(UnitSystem.IMPERIAL) },
-                    label = { Text("Imperial (mph, ft)") }
+                    label = { Text(tr(R.string.settings_imperial)) }
                 )
             }
         }
 
         item {
-            Text("Offline Map Style", style = MaterialTheme.typography.titleMedium, color = TrailAmber)
+            Text(tr(R.string.settings_map_style), style = MaterialTheme.typography.titleMedium, color = TrailAmber)
             Spacer(modifier = Modifier.height(6.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2115,8 +2235,8 @@ private fun SettingsTab(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Keep Screen On (FLAG_KEEP_SCREEN_ON)", style = MaterialTheme.typography.titleMedium)
-                    Text("Prevent display sleep while navigating", style = MaterialTheme.typography.labelSmall, color = TrailTextSecondary)
+                    Text(tr(R.string.settings_keep_screen_on), style = MaterialTheme.typography.titleMedium)
+                    Text(tr(R.string.settings_keep_screen_on_desc), style = MaterialTheme.typography.labelSmall, color = TrailTextSecondary)
                 }
                 Switch(
                     checked = settings.keepScreenOn,
@@ -2132,8 +2252,8 @@ private fun SettingsTab(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Screen Brightness Lock", style = MaterialTheme.typography.titleMedium)
-                    Text("Override system brightness for bright outdoor trails or night dash", style = MaterialTheme.typography.labelSmall, color = TrailTextSecondary)
+                    Text(tr(R.string.settings_brightness_lock), style = MaterialTheme.typography.titleMedium)
+                    Text(tr(R.string.settings_brightness_lock_desc), style = MaterialTheme.typography.labelSmall, color = TrailTextSecondary)
                 }
                 Switch(
                     checked = settings.brightnessLockEnabled,
@@ -2159,7 +2279,7 @@ private fun SettingsTab(
             val context = LocalContext.current
             HorizontalDivider(color = TrailBorder)
             Spacer(modifier = Modifier.height(8.dp))
-            Text("Privacy & Legal", style = MaterialTheme.typography.titleMedium, color = TrailCyan)
+            Text(tr(R.string.settings_privacy_legal), style = MaterialTheme.typography.titleMedium, color = TrailCyan)
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 "TrailNav Offline stores tracks, waypoints, and offline maps locally on your device. View our full Privacy Policy online:",
@@ -2178,11 +2298,151 @@ private fun SettingsTab(
                 },
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Open Privacy Policy", color = TrailCyan)
+                Text(tr(R.string.settings_open_privacy), color = TrailCyan)
             }
             Spacer(modifier = Modifier.height(24.dp))
         }
     }
+
+    if (showAppLangPicker) {
+        LanguagePickerDialog(
+            title = tr(R.string.settings_app_language),
+            defaultOptionCode = AppLanguages.SYSTEM_CODE,
+            defaultOptionLabel = tr(R.string.settings_system_default),
+            selectedCode = settings.appLanguageCode,
+            onSelect = { code ->
+                showAppLangPicker = false
+                onUpdateAppLanguage(code)
+            },
+            onDismiss = { showAppLangPicker = false }
+        )
+    }
+
+    if (showVoiceLangPicker) {
+        LanguagePickerDialog(
+            title = tr(R.string.settings_voice_language),
+            defaultOptionCode = AppLanguages.FOLLOW_APP_CODE,
+            defaultOptionLabel = tr(R.string.settings_same_as_app),
+            selectedCode = settings.voiceLanguageCode,
+            onSelect = { code ->
+                showVoiceLangPicker = false
+                onUpdateVoiceLanguage(code)
+            },
+            onDismiss = { showVoiceLangPicker = false }
+        )
+    }
+}
+
+@Composable
+private fun LanguagePickerDialog(
+    title: String,
+    defaultOptionCode: String,
+    defaultOptionLabel: String,
+    selectedCode: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredLanguages = remember(searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) {
+            AppLanguages.supported
+        } else {
+            AppLanguages.supported.filter { lang ->
+                lang.nativeName.contains(q, ignoreCase = true) ||
+                    lang.englishName.contains(q, ignoreCase = true) ||
+                    lang.code.contains(q, ignoreCase = true)
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text(tr(R.string.settings_search_languages)) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = if (searchQuery.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear")
+                            }
+                        }
+                    } else null,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 340.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (searchQuery.isBlank()) {
+                        item(key = "lang_default") {
+                            val isSelected = selectedCode == defaultOptionCode
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isSelected) TrailLime.copy(alpha = 0.16f) else TrailSurfaceElevated,
+                                border = BorderStroke(1.dp, if (isSelected) TrailLime else TrailBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelect(defaultOptionCode) }
+                            ) {
+                                Text(
+                                    text = defaultOptionLabel,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (isSelected) TrailLime else TrailTextPrimary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                )
+                            }
+                        }
+                    }
+                    items(filteredLanguages, key = { "lang_${it.code}" }) { lang: AppLanguage ->
+                        val isSelected = selectedCode.equals(lang.code, ignoreCase = true)
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isSelected) TrailLime.copy(alpha = 0.16f) else TrailSurfaceElevated,
+                            border = BorderStroke(1.dp, if (isSelected) TrailLime else TrailBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelect(lang.code) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = lang.nativeName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (isSelected) TrailLime else TrailTextPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = lang.englishName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TrailTextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(tr(R.string.action_close))
+            }
+        }
+    )
 }
 
 private const val PRIVACY_POLICY_URL = "https://vkghost.github.io/TrailNavOffline/privacy-policy.html"

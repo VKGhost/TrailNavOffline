@@ -63,11 +63,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.trailnav.offline.R
 import com.trailnav.offline.data.gpx.GpxParser
 import com.trailnav.offline.data.model.ActiveDestination
 import com.trailnav.offline.data.model.AppSettings
 import com.trailnav.offline.data.model.ComputedRoute
 import com.trailnav.offline.data.model.TelemetryState
+import com.trailnav.offline.data.model.tr
 import com.trailnav.offline.data.nav.AddressSearchResult
 import com.trailnav.offline.data.nav.DestinationGeocoder
 import com.trailnav.offline.ui.FormatUtils
@@ -238,7 +240,7 @@ fun HudOverlay(
                     Box(modifier = Modifier.weight(1f)) {
                         if (searchQuery.isEmpty()) {
                             Text(
-                                text = "Search address, lake, park, or coords...",
+                                text = tr(R.string.search_hint),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TrailTextSecondary,
                                 maxLines = 1,
@@ -385,7 +387,7 @@ fun HudOverlay(
                 val hasRoadRoute = activeRoute != null && !activeRoute.isDirectFallback
                 val borderColor = if (hasRoadRoute) TrailCyan else Color(0xFFFF4081)
                 val detailLine = when {
-                    isComputingRoute -> "Finding best route..."
+                    isComputingRoute -> tr(R.string.hud_finding_route)
                     hasRoadRoute -> {
                         val r = activeRoute!!
                         val eta = FormatUtils.formatDuration(r.durationSeconds)
@@ -520,7 +522,7 @@ fun HudOverlay(
                         shape = RoundedCornerShape(10.dp)
                     ) {
                         Text(
-                            text = "TAP TO ENABLE GPS",
+                            text = tr(R.string.hud_tap_enable_gps),
                             style = MaterialTheme.typography.labelSmall,
                             color = TrailBlack,
                             fontWeight = FontWeight.Bold,
@@ -598,7 +600,7 @@ fun HudOverlay(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(Icons.Default.AddLocationAlt, contentDescription = "Drop Waypoint")
-                    Text("WAYPOINT", style = MaterialTheme.typography.labelMedium)
+                    Text(tr(R.string.hud_waypoint), style = MaterialTheme.typography.labelMedium)
                 }
             }
 
@@ -618,7 +620,7 @@ fun HudOverlay(
                         contentDescription = if (telemetry.isRecording) "Stop Recording" else "Record GPX Track"
                     )
                     Text(
-                        text = if (telemetry.isRecording) "STOP GPX" else "REC GPX",
+                        text = if (telemetry.isRecording) tr(R.string.hud_stop_gpx) else tr(R.string.hud_rec_gpx),
                         style = MaterialTheme.typography.labelMedium
                     )
                 }

@@ -14,6 +14,8 @@ import androidx.car.app.model.Template
 import androidx.car.app.navigation.model.RoutePreviewNavigationTemplate
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import com.trailnav.offline.R
+import com.trailnav.offline.data.model.AppLocaleHelper
 import com.trailnav.offline.data.model.RoutePreviewState
 import com.trailnav.offline.data.repository.TrailRepository
 import kotlinx.coroutines.CoroutineScope
@@ -86,7 +88,8 @@ class CarRoutePreviewScreen(
     @Suppress("DEPRECATION")
     override fun onGetTemplate(): Template {
         val preview = repository.routePreview.value ?: lastPreview
-        val destTitle = preview?.destination?.name ?: "Choose Route"
+        val resCtx = AppLocaleHelper.localizedContext(carContext, repository.settings.value.appLanguageCode)
+        val destTitle = preview?.destination?.name ?: resCtx.getString(R.string.car_choose_route)
 
         val builder = RoutePreviewNavigationTemplate.Builder()
             .setTitle(destTitle)
@@ -136,7 +139,7 @@ class CarRoutePreviewScreen(
 
         val countdownSec = preview.secondsRemaining.coerceAtLeast(0)
         val navigateAction = Action.Builder()
-            .setTitle("Start (${countdownSec}s)")
+            .setTitle(resCtx.getString(R.string.car_start_countdown, countdownSec))
             .setOnClickListener {
                 repository.confirmSelectedRouteAndStartNavigation()
             }

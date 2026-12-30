@@ -30,7 +30,8 @@ object RouteEngine {
         allowHighways: Boolean,
         allowFerries: Boolean,
         allowTolls: Boolean,
-        originHeadingDegrees: Float? = null
+        originHeadingDegrees: Float? = null,
+        languageTag: String = "en-US"
     ): ComputedRoute {
         val options = computeRouteOptions(
             stops = stops,
@@ -38,7 +39,8 @@ object RouteEngine {
             allowFerries = allowFerries,
             allowTolls = allowTolls,
             maxRoutes = 1,
-            originHeadingDegrees = originHeadingDegrees
+            originHeadingDegrees = originHeadingDegrees,
+            languageTag = languageTag
         )
         return options.first()
     }
@@ -57,7 +59,8 @@ object RouteEngine {
         allowFerries: Boolean,
         allowTolls: Boolean,
         maxRoutes: Int = 3,
-        originHeadingDegrees: Float? = null
+        originHeadingDegrees: Float? = null,
+        languageTag: String = "en-US"
     ): List<ComputedRoute> = withContext(Dispatchers.IO) {
         val desiredCount = maxRoutes.coerceIn(1, 3)
         if (stops.size < 2) {
@@ -84,7 +87,8 @@ object RouteEngine {
             allowTolls = allowTolls,
             alternates = (desiredCount - 1).coerceAtLeast(0),
             shortest = false,
-            originHeadingDegrees = originHeadingDegrees
+            originHeadingDegrees = originHeadingDegrees,
+            languageTag = languageTag
         )
         primaryValhalla.forEach { addIfDistinct(collected, it) }
 
@@ -98,7 +102,8 @@ object RouteEngine {
                 allowTolls = allowTolls,
                 alternates = 0,
                 shortest = true,
-                summaryOverride = "Shortest Route"
+                summaryOverride = "Shortest Route",
+                languageTag = languageTag
             )
             shortestRoutes.forEach { addIfDistinct(collected, it) }
         }
@@ -112,7 +117,8 @@ object RouteEngine {
                 allowTolls = allowTolls,
                 alternates = 0,
                 shortest = false,
-                summaryOverride = "Scenic (No Highways)"
+                summaryOverride = "Scenic (No Highways)",
+                languageTag = languageTag
             )
             scenicRoutes.forEach { addIfDistinct(collected, it) }
         }
@@ -126,7 +132,8 @@ object RouteEngine {
                 allowTolls = false,
                 alternates = 0,
                 shortest = false,
-                summaryOverride = "No Tolls"
+                summaryOverride = "No Tolls",
+                languageTag = languageTag
             )
             noTollRoutes.forEach { addIfDistinct(collected, it) }
         }
@@ -215,7 +222,8 @@ object RouteEngine {
         alternates: Int = 0,
         shortest: Boolean = false,
         summaryOverride: String? = null,
-        originHeadingDegrees: Float? = null
+        originHeadingDegrees: Float? = null,
+        languageTag: String = "en-US"
     ): List<ComputedRoute> {
         var conn: HttpURLConnection? = null
         return try {
@@ -248,6 +256,7 @@ object RouteEngine {
                 put("costing", "auto")
                 put("costing_options", JSONObject().put("auto", autoOptions))
                 put("units", "kilometers")
+                put("language", languageTag)
                 if (alternates > 0) {
                     put("alternates", alternates)
                 }

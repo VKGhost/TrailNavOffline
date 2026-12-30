@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -41,8 +42,12 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.trailnav.offline.R
 import com.trailnav.offline.TrailNavApp
+import com.trailnav.offline.data.model.AppLocaleHelper
+import com.trailnav.offline.data.model.LocalAppContext
 import com.trailnav.offline.data.model.NavigationViewMode
+import com.trailnav.offline.data.model.tr
 import com.trailnav.offline.ui.components.ControlSheetContent
 import com.trailnav.offline.ui.components.DrivingModeHud
 import com.trailnav.offline.ui.components.HudOverlay
@@ -82,18 +87,24 @@ class MainActivity : ComponentActivity() {
                     window.attributes = attrs
                 }
 
-                TrailNavMainScreen(
-                    viewModel = viewModel,
-                    hasLocationPermission = { hasFineOrCoarseLocation() },
-                    onPersistTreePermission = { uri ->
-                        runCatching {
-                            contentResolver.takePersistableUriPermission(
-                                uri,
-                                Intent.FLAG_GRANT_READ_URI_PERMISSION
-                            )
+                val localizedContext = remember(settings.appLanguageCode) {
+                    AppLocaleHelper.localizedContext(this@MainActivity, settings.appLanguageCode)
+                }
+
+                CompositionLocalProvider(LocalAppContext provides localizedContext) {
+                    TrailNavMainScreen(
+                        viewModel = viewModel,
+                        hasLocationPermission = { hasFineOrCoarseLocation() },
+                        onPersistTreePermission = { uri ->
+                            runCatching {
+                                contentResolver.takePersistableUriPermission(
+                                    uri,
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                )
+                            }
                         }
-                    }
-                )
+                    )
+                }
             }
         }
     }
@@ -456,6 +467,9 @@ private fun TrailNavMainScreen(
                 onUpdateAllowFerries = { viewModel.updateAllowFerries(it) },
                 onUpdateAllowTolls = { viewModel.updateAllowTolls(it) },
                 onUpdateVoiceNavigation = { viewModel.updateVoiceNavigation(it) },
+                onUpdateAppLanguage = { viewModel.updateAppLanguage(it) },
+                onUpdateVoiceLanguage = { viewModel.updateVoiceLanguage(it) },
+                onTestNavigationVoice = { viewModel.testNavigationVoice() },
                 onUpdateUnits = { viewModel.updateUnitSystem(it) },
                 onUpdateMapStyle = { viewModel.updateMapStyle(it) },
                 onUpdateKeepScreenOn = { viewModel.updateKeepScreenOn(it) },
@@ -467,7 +481,7 @@ private fun TrailNavMainScreen(
     if (showQuickWaypointDialog) {
         AlertDialog(
             onDismissRequest = { showQuickWaypointDialog = false },
-            title = { Text("Drop Quick Waypoint") },
+            title = { Text(tr(R.string.dialog_quick_waypoint)) },
             text = {
                 Column {
                     Text("Save a waypoint at your current GPS position:")
@@ -491,7 +505,7 @@ private fun TrailNavMainScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showQuickWaypointDialog = false }) {
-                    Text("Close")
+                    Text(tr(R.string.action_close))
                 }
             }
         )
@@ -501,7 +515,7 @@ private fun TrailNavMainScreen(
         val coordLabel = String.format(Locale.US, "%.5f°, %.5f°", lat, lon)
         AlertDialog(
             onDismissRequest = { longPressedPoint = null },
-            title = { Text("Map Point Selected") },
+            title = { Text(tr(R.string.dialog_map_point)) },
             text = {
                 Column {
                     Text(coordLabel)
@@ -513,15 +527,15 @@ private fun TrailNavMainScreen(
                     followGps = true
                     viewModel.setDestination(coordLabel, lat, lon, null)
                     longPressedPoint = null
-                }) { Text("Navigate Here") }
+                }) { Text(tr(R.string.dialog_navigate_here)) }
             },
             dismissButton = {
                 Row {
                     TextButton(onClick = {
                         viewModel.addWaypointAt("Map Pin", "Trailhead", lat, lon, null, coordLabel)
                         longPressedPoint = null
-                    }) { Text("Save Waypoint") }
-                    TextButton(onClick = { longPressedPoint = null }) { Text("Cancel") }
+                    }) { Text(tr(R.string.dialog_save_waypoint)) }
+                    TextButton(onClick = { longPressedPoint = null }) { Text(tr(R.string.action_cancel)) }
                 }
             }
         )
@@ -530,14 +544,14 @@ private fun TrailNavMainScreen(
     previousCrashLog?.let { trace ->
         AlertDialog(
             onDismissRequest = { previousCrashLog = null },
-            title = { Text("Previous Crash Log") },
+            title = { Text(tr(R.string.dialog_previous_crash)) },
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     Text(trace.take(2500))
                 }
             },
             confirmButton = {
-                TextButton(onClick = { previousCrashLog = null }) { Text("Dismiss") }
+                TextButton(onClick = { previousCrashLog = null }) { Text(tr(R.string.action_dismiss)) }
             }
         )
     }

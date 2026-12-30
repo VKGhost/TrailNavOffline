@@ -100,7 +100,9 @@ data class AppSettings(
     val allowHighways: Boolean = true,
     val allowFerries: Boolean = true,
     val allowTolls: Boolean = true,
-    val voiceNavigationEnabled: Boolean = true
+    val voiceNavigationEnabled: Boolean = true,
+    val appLanguageCode: String = AppLanguages.SYSTEM_CODE,
+    val voiceLanguageCode: String = AppLanguages.FOLLOW_APP_CODE
 )
 
 enum class DownloadStatus {
