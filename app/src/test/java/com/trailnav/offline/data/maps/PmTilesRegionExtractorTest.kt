@@ -52,6 +52,23 @@ class PmTilesRegionExtractorTest {
     }
 
     @Test
+    fun globalRegionCatalogHasValidUniqueBoundingBoxes() {
+        assertTrue("Expected worldwide catalog (>= 190 countries), got ${RegionCatalog.countries.size}", RegionCatalog.countries.size >= 190)
+        val seenCountryCodes = mutableSetOf<String>()
+        val seenSubIds = mutableSetOf<String>()
+        RegionCatalog.countries.forEach { country ->
+            assertTrue("Duplicate country code ${country.code}", seenCountryCodes.add(country.code))
+            assertTrue("Country ${country.name} must have >= 1 subdivision", country.subdivisions.isNotEmpty())
+            country.subdivisions.forEach { sub ->
+                assertTrue("Duplicate subdivision id ${sub.id}", seenSubIds.add(sub.id))
+                assertTrue("Invalid lon bounds for ${sub.id}", sub.minLon < sub.maxLon && sub.minLon >= -180.0 && sub.maxLon <= 180.0)
+                assertTrue("Invalid lat bounds for ${sub.id}", sub.minLat < sub.maxLat && sub.minLat >= -90.0 && sub.maxLat <= 90.0)
+                assertEquals(sub, RegionCatalog.findSubdivisionById(sub.id))
+            }
+        }
+    }
+
+    @Test
     fun ontarioDetailedAndBackcountryZoomReachesZ11AndZ14() {
         val canada = RegionCatalog.countries.first { it.code == "CA" }
         val ontario = canada.subdivisions.first { it.id == "ca_on" }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,11 +33,13 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Search
@@ -91,6 +94,7 @@ import com.trailnav.offline.data.model.ComputedRoute
 import com.trailnav.offline.data.model.CountryRegionGroup
 import com.trailnav.offline.data.model.DownloadStatus
 import com.trailnav.offline.data.model.MapStylePreset
+import com.trailnav.offline.data.model.MapUpdateState
 import com.trailnav.offline.data.model.PackDownloadState
 import com.trailnav.offline.data.model.RegionCatalog
 import com.trailnav.offline.data.model.RegionDetailLevel
@@ -128,12 +132,16 @@ fun ControlSheetContent(
     isSearchingAddress: Boolean,
     mapPacks: List<OfflineMapPackEntity>,
     downloadStates: Map<String, PackDownloadState>,
+    mapUpdateState: MapUpdateState,
     tracks: List<TrackEntity>,
     waypoints: List<WaypointEntity>,
     onPickSafFolder: () -> Unit,
     onPickMapFile: () -> Unit,
     onFocusMapPack: (OfflineMapPackEntity) -> Unit,
     onDeleteMapPack: (OfflineMapPackEntity) -> Unit,
+    onUpdateAllMaps: () -> Unit,
+    onUpdateSingleMapPack: (OfflineMapPackEntity) -> Unit,
+    onCancelMapUpdates: () -> Unit,
     onStartOrResumeDownload: (RegionalPackItem) -> Unit,
     onStartOrResumeRegionDownload: (RegionSubdivision, RegionDetailLevel) -> Unit,
     onDownloadTrailDetailHere: () -> Unit,
@@ -195,10 +203,14 @@ fun ControlSheetContent(
                 activeDestination = activeDestination,
                 mapPacks = mapPacks,
                 downloadStates = downloadStates,
+                mapUpdateState = mapUpdateState,
                 onPickSafFolder = onPickSafFolder,
                 onPickMapFile = onPickMapFile,
                 onFocusMapPack = onFocusMapPack,
                 onDeleteMapPack = onDeleteMapPack,
+                onUpdateAllMaps = onUpdateAllMaps,
+                onUpdateSingleMapPack = onUpdateSingleMapPack,
+                onCancelMapUpdates = onCancelMapUpdates,
                 onStartOrResumeDownload = onStartOrResumeDownload,
                 onStartOrResumeRegionDownload = onStartOrResumeRegionDownload,
                 onDownloadTrailDetailHere = onDownloadTrailDetailHere,
@@ -626,10 +638,14 @@ private fun OfflineMapsTab(
     activeDestination: ActiveDestination?,
     mapPacks: List<OfflineMapPackEntity>,
     downloadStates: Map<String, PackDownloadState>,
+    mapUpdateState: MapUpdateState,
     onPickSafFolder: () -> Unit,
     onPickMapFile: () -> Unit,
     onFocusMapPack: (OfflineMapPackEntity) -> Unit,
     onDeleteMapPack: (OfflineMapPackEntity) -> Unit,
+    onUpdateAllMaps: () -> Unit,
+    onUpdateSingleMapPack: (OfflineMapPackEntity) -> Unit,
+    onCancelMapUpdates: () -> Unit,
     onStartOrResumeDownload: (RegionalPackItem) -> Unit,
     onStartOrResumeRegionDownload: (RegionSubdivision, RegionDetailLevel) -> Unit,
     onDownloadTrailDetailHere: () -> Unit,
@@ -642,7 +658,9 @@ private fun OfflineMapsTab(
     var selectedCountry by remember { mutableStateOf<CountryRegionGroup?>(null) }
     var selectedSubdivision by remember { mutableStateOf<RegionSubdivision?>(null) }
     var selectedDetailLevel by remember { mutableStateOf(RegionDetailLevel.STANDARD) }
+    var showDownloadedMapsDialog by remember { mutableStateOf(false) }
     val trailDetailStates = downloadStates.entries.filter { it.key.startsWith("trail_hd_") }.map { it.value }
+    val totalInstalledBytes = remember(mapPacks) { mapPacks.sumOf { it.sizeBytes } }
 
     LazyColumn(
         modifier = Modifier
@@ -682,56 +700,114 @@ private fun OfflineMapsTab(
             }
         }
 
+        // Compact Installed Maps Manager Card (replaces cluttered inline list)
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Merged Offline Maps (${mapPacks.size})", style = MaterialTheme.typography.titleMedium)
-                if (mapPacks.isNotEmpty()) {
-                    Text(
-                        "All installed maps are active and seamlessly merged together. Tap any map to jump to its region.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TrailLime
-                    )
-                }
-            }
-        }
-
-        if (mapPacks.isEmpty()) {
-            item {
-                Text(
-                    "No .pmtiles or .mbtiles packs installed yet. Scan a microSD folder, pick a local file, or download a region below.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TrailTextSecondary
-                )
-            }
-        } else {
-            items(mapPacks, key = { "installed_pack_${it.id}" }) { pack ->
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = TrailSurfaceElevated,
-                    border = BorderStroke(
-                        width = 1.5.dp,
-                        color = TrailLime.copy(alpha = 0.75f)
-                    ),
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = TrailSurfaceElevated,
+                border = BorderStroke(1.2.dp, TrailLime.copy(alpha = 0.7f))
+            ) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onFocusMapPack(pack) }
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Offline Maps on Device",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TrailTextPrimary
+                        )
+                        Text(
+                            text = if (mapPacks.isEmpty()) {
+                                "No offline maps downloaded yet. Download any country or region below."
+                            } else {
+                                "${mapPacks.size} map(s) active & seamlessly merged • ${FormatUtils.formatBytes(totalInstalledBytes)}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (mapPacks.isEmpty()) TrailTextSecondary else TrailLime
+                        )
+                    }
+
+                    Button(
+                        onClick = { showDownloadedMapsDialog = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = TrailCyan, contentColor = TrailBlack)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(pack.name, style = MaterialTheme.typography.titleMedium, color = TrailTextPrimary)
+                        Icon(Icons.Default.Map, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Maps downloaded on this device (${mapPacks.size})")
+                    }
+
+                    if (mapUpdateState.isUpdating) {
+                        OutlinedButton(
+                            onClick = onCancelMapUpdates,
+                            modifier = Modifier.fillMaxWidth(),
+                            border = BorderStroke(1.2.dp, TrailRed)
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(18.dp), tint = TrailRed)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Cancel Map Update", color = TrailRed)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onUpdateAllMaps,
+                            enabled = mapPacks.isNotEmpty(),
+                            modifier = Modifier.fillMaxWidth(),
+                            border = BorderStroke(
+                                1.2.dp,
+                                if (mapPacks.isNotEmpty()) TrailLime else TrailBorder
+                            )
+                        ) {
+                            Icon(
+                                Icons.Default.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = if (mapPacks.isNotEmpty()) TrailLime else TrailTextSecondary
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                "${pack.format} • ${FormatUtils.formatBytes(pack.sizeBytes)} • z${pack.minZoom}-${pack.maxZoom} • ACTIVE & MERGED",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TrailLime
+                                text = "Update Maps",
+                                color = if (mapPacks.isNotEmpty()) TrailLime else TrailTextSecondary
                             )
                         }
-                        IconButton(onClick = { onDeleteMapPack(pack) }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete Map Pack", tint = TrailRed)
+                    }
+
+                    if (mapUpdateState.isUpdating) {
+                        val pct = (mapUpdateState.progressFraction * 100f).toInt()
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Updating ${mapUpdateState.currentIndex}/${mapUpdateState.totalCount}: ${mapUpdateState.currentMapName.orEmpty()} ($pct%)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TrailCyan
+                            )
+                            if (mapUpdateState.progressFraction > 0f) {
+                                LinearProgressIndicator(
+                                    progress = { mapUpdateState.progressFraction },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = TrailLime
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = TrailLime
+                                )
+                            }
+                            if (!mapUpdateState.detailLabel.isNullOrBlank()) {
+                                Text(
+                                    text = mapUpdateState.detailLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TrailTextSecondary
+                                )
+                            }
                         }
+                    } else if (!mapUpdateState.lastSummary.isNullOrBlank()) {
+                        Text(
+                            text = mapUpdateState.lastSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TrailCyan
+                        )
                     }
                 }
             }
@@ -906,6 +982,112 @@ private fun OfflineMapsTab(
             Spacer(modifier = Modifier.height(24.dp))
         }
     }
+
+    if (showDownloadedMapsDialog) {
+        AlertDialog(
+            onDismissRequest = { showDownloadedMapsDialog = false },
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Maps Downloaded on This Device (${mapPacks.size})")
+                    if (mapPacks.isNotEmpty()) {
+                        Text(
+                            text = "Total: ${FormatUtils.formatBytes(totalInstalledBytes)} • Tap a map to view on map",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TrailLime
+                        )
+                    }
+                }
+            },
+            text = {
+                if (mapPacks.isEmpty()) {
+                    Text(
+                        text = "No offline map packs are installed on this device yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TrailTextSecondary
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 380.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(mapPacks, key = { "dialog_pack_${it.id}" }) { pack ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = TrailSurfaceElevated,
+                                border = BorderStroke(1.dp, TrailLime.copy(alpha = 0.6f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showDownloadedMapsDialog = false
+                                        onFocusMapPack(pack)
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = pack.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = TrailTextPrimary
+                                        )
+                                        Text(
+                                            text = "${pack.format} • ${FormatUtils.formatBytes(pack.sizeBytes)} • z${pack.minZoom}-${pack.maxZoom}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TrailLime
+                                        )
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = {
+                                                showDownloadedMapsDialog = false
+                                                onUpdateSingleMapPack(pack)
+                                            },
+                                            enabled = !mapUpdateState.isUpdating
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Refresh,
+                                                contentDescription = "Update Map Pack",
+                                                tint = if (mapUpdateState.isUpdating) TrailTextSecondary else TrailCyan
+                                            )
+                                        }
+                                        IconButton(onClick = { onDeleteMapPack(pack) }) {
+                                            Icon(
+                                                Icons.Default.Delete,
+                                                contentDescription = "Delete Map Pack",
+                                                tint = TrailRed
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDownloadedMapsDialog = false }) {
+                    Text("Close")
+                }
+            },
+            dismissButton = if (mapPacks.isNotEmpty() && !mapUpdateState.isUpdating) {
+                {
+                    TextButton(onClick = {
+                        showDownloadedMapsDialog = false
+                        onUpdateAllMaps()
+                    }) {
+                        Text("Update All", color = TrailLime)
+                    }
+                }
+            } else {
+                null
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -922,8 +1104,10 @@ private fun RegionSelectorDownloadSection(
     onResumeRegionDownload: (RegionSubdivision) -> Unit,
     onCancelRegionDownload: (String) -> Unit
 ) {
-    var countryMenuExpanded by remember { mutableStateOf(false) }
-    var subdivisionMenuExpanded by remember { mutableStateOf(false) }
+    var showCountryPickerDialog by remember { mutableStateOf(false) }
+    var showSubdivisionPickerDialog by remember { mutableStateOf(false) }
+    var countrySearchQuery by remember { mutableStateOf("") }
+    var subdivisionSearchQuery by remember { mutableStateOf("") }
 
     val activeState = selectedSubdivision?.let { downloadStates[it.id] }
 
@@ -950,12 +1134,12 @@ private fun RegionSelectorDownloadSection(
                 )
                 Column {
                     Text(
-                        text = "Download by Country & Region",
+                        text = "Download by Country & Region (${RegionCatalog.countries.size} Countries)",
                         style = MaterialTheme.typography.titleMedium,
                         color = TrailLime
                     )
                     Text(
-                        text = "Pick a country, then select a province, territory, or state to auto-download offline OSM vector maps with city & road names.",
+                        text = "Pick any country worldwide, then select a region, province, or state to auto-download offline OSM vector maps.",
                         style = MaterialTheme.typography.labelSmall,
                         color = TrailTextSecondary
                     )
@@ -978,82 +1162,66 @@ private fun RegionSelectorDownloadSection(
                 }
             }
 
-            // 1. Country Dropdown
-            ExposedDropdownMenuBox(
-                expanded = countryMenuExpanded,
-                onExpandedChange = { countryMenuExpanded = it }
+            // 1. Searchable Country Picker Trigger
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        countrySearchQuery = ""
+                        showCountryPickerDialog = true
+                    }
             ) {
                 OutlinedTextField(
                     value = selectedCountry?.name ?: "",
                     onValueChange = {},
                     readOnly = true,
-                    label = { Text("Country") },
-                    placeholder = { Text("Select a Country") },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = countryMenuExpanded) },
+                    enabled = false,
+                    label = { Text("Country (${RegionCatalog.countries.size} Available)") },
+                    placeholder = { Text("Tap to search & select a country") },
+                    trailingIcon = {
+                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Select Country", tint = TrailTextSecondary)
+                    },
                     singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = true)
+                    modifier = Modifier.fillMaxWidth()
                 )
-                ExposedDropdownMenu(
-                    expanded = countryMenuExpanded,
-                    onDismissRequest = { countryMenuExpanded = false }
-                ) {
-                    RegionCatalog.countries.forEach { country ->
-                        DropdownMenuItem(
-                            text = {
-                                Text("${country.name} (${country.subdivisions.size} ${country.subdivisionLabel.lowercase()}s)")
-                            },
-                            onClick = {
-                                onSelectCountry(country)
-                                countryMenuExpanded = false
-                            }
-                        )
-                    }
-                }
             }
 
-            // 2. Province / Territory / State Dropdown (auto-downloads upon selection!)
+            // 2. Province / Territory / State / Region Picker (or direct 1-tap button for single-region countries)
             if (selectedCountry != null) {
-                ExposedDropdownMenuBox(
-                    expanded = subdivisionMenuExpanded,
-                    onExpandedChange = { subdivisionMenuExpanded = it }
-                ) {
-                    OutlinedTextField(
-                        value = selectedSubdivision?.name ?: "",
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("${selectedCountry.subdivisionLabel} (Auto-Download)") },
-                        placeholder = { Text("Choose ${selectedCountry.subdivisionLabel}") },
-                        trailingIcon = {
-                            ExposedDropdownMenuDefaults.TrailingIcon(expanded = subdivisionMenuExpanded)
-                        },
-                        singleLine = true,
+                if (selectedCountry.subdivisions.size == 1) {
+                    val onlySub = selectedCountry.subdivisions.first()
+                    val effZoom = PmTilesRegionExtractor.computeEffectiveMaxZoom(onlySub, selectedDetailLevel.targetMaxZoom)
+                    Button(
+                        onClick = { onSelectSubdivisionAndAutoDownload(onlySub) },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = TrailLime, contentColor = TrailBlack)
+                    ) {
+                        Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Download ${onlySub.name} [z0-z$effZoom]")
+                    }
+                } else {
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = true)
-                    )
-                    ExposedDropdownMenu(
-                        expanded = subdivisionMenuExpanded,
-                        onDismissRequest = { subdivisionMenuExpanded = false }
-                    ) {
-                        selectedCountry.subdivisions.forEach { sub ->
-                            val subState = downloadStates[sub.id]
-                            val effZoom = PmTilesRegionExtractor.computeEffectiveMaxZoom(sub, selectedDetailLevel.targetMaxZoom)
-                            val suffix = when (subState?.status) {
-                                DownloadStatus.DOWNLOADING -> " (Downloading...)"
-                                DownloadStatus.PAUSED -> " (Paused)"
-                                DownloadStatus.COMPLETED -> " (Installed)"
-                                else -> " [z0-z$effZoom]"
+                            .clickable {
+                                subdivisionSearchQuery = ""
+                                showSubdivisionPickerDialog = true
                             }
-                            DropdownMenuItem(
-                                text = { Text("${sub.name}$suffix") },
-                                onClick = {
-                                    subdivisionMenuExpanded = false
-                                    onSelectSubdivisionAndAutoDownload(sub)
-                                }
-                            )
-                        }
+                    ) {
+                        OutlinedTextField(
+                            value = selectedSubdivision?.name ?: "",
+                            onValueChange = {},
+                            readOnly = true,
+                            enabled = false,
+                            label = { Text("${selectedCountry.subdivisionLabel} (Auto-Download)") },
+                            placeholder = { Text("Tap to choose ${selectedCountry.subdivisionLabel}") },
+                            trailingIcon = {
+                                Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Select Region", tint = TrailTextSecondary)
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
             }
@@ -1142,6 +1310,180 @@ private fun RegionSelectorDownloadSection(
                 }
             }
         }
+    }
+
+    if (showCountryPickerDialog) {
+        val filteredCountries = remember(countrySearchQuery) {
+            val q = countrySearchQuery.trim()
+            if (q.isEmpty()) {
+                RegionCatalog.countries
+            } else {
+                RegionCatalog.countries.filter {
+                    it.name.contains(q, ignoreCase = true) || it.code.equals(q, ignoreCase = true)
+                }
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showCountryPickerDialog = false },
+            title = { Text("Select Country (${RegionCatalog.countries.size})") },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = countrySearchQuery,
+                        onValueChange = { countrySearchQuery = it },
+                        placeholder = { Text("Search countries...") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = if (countrySearchQuery.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { countrySearchQuery = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear")
+                                }
+                            }
+                        } else null,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 340.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(filteredCountries, key = { "country_${it.code}" }) { country ->
+                            val isSelected = selectedCountry?.code == country.code
+                            val countLabel = if (country.subdivisions.size == 1) {
+                                "Full country"
+                            } else {
+                                "${country.subdivisions.size} ${country.subdivisionLabel.lowercase()}s"
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isSelected) TrailLime.copy(alpha = 0.16f) else TrailSurfaceElevated,
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (isSelected) TrailLime else TrailBorder
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onSelectCountry(country)
+                                        showCountryPickerDialog = false
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = country.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (isSelected) TrailLime else TrailTextPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = countLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TrailTextSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showCountryPickerDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
+    if (showSubdivisionPickerDialog && selectedCountry != null) {
+        val filteredSubdivisions = remember(selectedCountry, subdivisionSearchQuery) {
+            val q = subdivisionSearchQuery.trim()
+            if (q.isEmpty()) {
+                selectedCountry.subdivisions
+            } else {
+                selectedCountry.subdivisions.filter { it.name.contains(q, ignoreCase = true) }
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showSubdivisionPickerDialog = false },
+            title = { Text("${selectedCountry.name} — ${selectedCountry.subdivisionLabel}") },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (selectedCountry.subdivisions.size > 8) {
+                        OutlinedTextField(
+                            value = subdivisionSearchQuery,
+                            onValueChange = { subdivisionSearchQuery = it },
+                            placeholder = { Text("Search ${selectedCountry.subdivisionLabel.lowercase()}...") },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 340.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(filteredSubdivisions, key = { "sub_${it.id}" }) { sub ->
+                            val subState = downloadStates[sub.id]
+                            val effZoom = PmTilesRegionExtractor.computeEffectiveMaxZoom(sub, selectedDetailLevel.targetMaxZoom)
+                            val suffix = when (subState?.status) {
+                                DownloadStatus.DOWNLOADING -> "Downloading..."
+                                DownloadStatus.PAUSED -> "Paused"
+                                DownloadStatus.COMPLETED -> "Installed"
+                                else -> "z0-z$effZoom"
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = TrailSurfaceElevated,
+                                border = BorderStroke(1.dp, TrailBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showSubdivisionPickerDialog = false
+                                        onSelectSubdivisionAndAutoDownload(sub)
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = sub.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TrailTextPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = suffix,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (subState?.status == DownloadStatus.COMPLETED) TrailLime else TrailCyan
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSubdivisionPickerDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
     }
 }
 

@@ -98,6 +98,9 @@ interface TrailDao {
     @Query("SELECT * FROM offline_map_packs ORDER BY addedAtMillis DESC")
     fun observeMapPacks(): Flow<List<OfflineMapPackEntity>>
 
+    @Query("SELECT * FROM offline_map_packs ORDER BY addedAtMillis DESC")
+    suspend fun getAllMapPacksSnapshot(): List<OfflineMapPackEntity>
+
     @Query("SELECT * FROM offline_map_packs WHERE isActive = 1 ORDER BY addedAtMillis ASC")
     fun observeActiveMapPacks(): Flow<List<OfflineMapPackEntity>>
 

@@ -140,6 +140,16 @@ data class PackDownloadState(
         }
 }
 
+data class MapUpdateState(
+    val isUpdating: Boolean = false,
+    val currentIndex: Int = 0,
+    val totalCount: Int = 0,
+    val currentMapName: String? = null,
+    val progressFraction: Float = 0f,
+    val detailLabel: String? = null,
+    val lastSummary: String? = null
+)
+
 object RegionalPackCatalog {
     /**
      * Sample OpenStreetMap / Protomaps PMTiles regional pack descriptors plus user-custom URL support.

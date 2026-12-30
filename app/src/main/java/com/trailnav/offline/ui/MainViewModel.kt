@@ -14,6 +14,7 @@ import com.trailnav.offline.data.model.AppSettings
 import com.trailnav.offline.data.model.ComputedRoute
 import com.trailnav.offline.data.model.LiveNavigationState
 import com.trailnav.offline.data.model.MapStylePreset
+import com.trailnav.offline.data.model.MapUpdateState
 import com.trailnav.offline.data.model.NavigationViewMode
 import com.trailnav.offline.data.model.PackDownloadState
 import com.trailnav.offline.data.model.RegionDetailLevel
@@ -49,6 +50,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isComputingRoute: StateFlow<Boolean> = repo.isComputingRoute
     val navigationMode: StateFlow<NavigationViewMode> = repo.navigationMode
     val downloadStates: StateFlow<Map<String, PackDownloadState>> = repo.downloadStates
+    val mapUpdateState: StateFlow<MapUpdateState> = repo.mapUpdateState
 
     val liveNavigation: StateFlow<LiveNavigationState?> = repo.liveNavigation
     val cameraCommands: SharedFlow<MapCameraCommand> = repo.cameraCommands
@@ -130,6 +132,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteMapPack(pack: OfflineMapPackEntity) {
         viewModelScope.launch { repo.deleteMapPack(pack) }
+    }
+
+    fun updateAllInstalledMaps() {
+        repo.updateAllInstalledMaps()
+    }
+
+    fun updateSingleMapPack(pack: OfflineMapPackEntity) {
+        repo.updateSingleMapPack(pack)
+    }
+
+    fun cancelMapUpdates() {
+        repo.cancelMapUpdates()
     }
 
     fun startOrResumeDownload(pack: RegionalPackItem) {

@@ -16,6 +16,7 @@ import com.trailnav.offline.data.model.AppSettings
 import com.trailnav.offline.data.model.ComputedRoute
 import com.trailnav.offline.data.model.LiveNavigationState
 import com.trailnav.offline.data.model.MapStylePreset
+import com.trailnav.offline.data.model.MapUpdateState
 import com.trailnav.offline.data.model.NavigationViewMode
 import com.trailnav.offline.data.model.PackDownloadState
 import com.trailnav.offline.data.model.RegionDetailLevel
@@ -84,6 +85,7 @@ class TrailRepository(private val context: Context) {
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var routingJob: Job? = null
     private var previewCountdownJob: Job? = null
+    private var mapUpdateJob: Job? = null
     private val routeProgressTracker = RouteProgressTracker()
     private val offRouteDetector = OffRouteDetector(
         baseThresholdMeters = 26.0,
@@ -115,6 +117,9 @@ class TrailRepository(private val context: Context) {
 
     private val _styleRevision = MutableStateFlow(0)
     val styleRevision: StateFlow<Int> = _styleRevision.asStateFlow()
+
+    private val _mapUpdateState = MutableStateFlow(MapUpdateState())
+    val mapUpdateState: StateFlow<MapUpdateState> = _mapUpdateState.asStateFlow()
 
     private val _cameraCommands = MutableSharedFlow<MapCameraCommand>(extraBufferCapacity = 8)
     val cameraCommands: SharedFlow<MapCameraCommand> = _cameraCommands.asSharedFlow()
@@ -192,6 +197,7 @@ class TrailRepository(private val context: Context) {
     fun shutdown() {
         previewCountdownJob?.cancel()
         routingJob?.cancel()
+        mapUpdateJob?.cancel()
         voiceNavigationEngine.shutdown()
         mbTilesServer.shutdown()
     }
@@ -972,6 +978,123 @@ class TrailRepository(private val context: Context) {
         runCatching { File(pack.localFilePath).delete() }
         dao.deleteMapPack(pack)
         _styleRevision.update { it + 1 }
+    }
+
+    fun updateAllInstalledMaps() {
+        if (mapUpdateJob?.isActive == true) return
+        mapUpdateJob = repoScope.launch {
+            val installed = dao.getAllMapPacksSnapshot()
+            if (installed.isEmpty()) {
+                val msg = "No downloaded maps installed to update"
+                _mapUpdateState.value = MapUpdateState(isUpdating = false, lastSummary = msg)
+                postMessage(msg)
+                return@launch
+            }
+            val updatable = installed.filter { offlineMapManager.isPackUpdatable(it) }
+            val skippedLocal = installed.size - updatable.size
+            if (updatable.isEmpty()) {
+                val msg = "Installed maps are local imports (no online source to update)"
+                _mapUpdateState.value = MapUpdateState(isUpdating = false, lastSummary = msg)
+                postMessage(msg)
+                return@launch
+            }
+            runMapUpdatesSequentially(updatable, skippedLocal)
+        }
+    }
+
+    fun updateSingleMapPack(pack: OfflineMapPackEntity) {
+        if (mapUpdateJob?.isActive == true) {
+            postMessage("A map update is already in progress")
+            return
+        }
+        if (!offlineMapManager.isPackUpdatable(pack)) {
+            postMessage("${pack.name} is a local file import and cannot be updated online")
+            return
+        }
+        mapUpdateJob = repoScope.launch {
+            runMapUpdatesSequentially(listOf(pack), skippedLocal = 0)
+        }
+    }
+
+    fun cancelMapUpdates() {
+        mapUpdateJob?.cancel()
+        mapUpdateJob = null
+        _mapUpdateState.update {
+            it.copy(
+                isUpdating = false,
+                currentMapName = null,
+                detailLabel = null,
+                lastSummary = "Map update cancelled"
+            )
+        }
+        postMessage("Map update cancelled")
+    }
+
+    private suspend fun runMapUpdatesSequentially(
+        packsToUpdate: List<OfflineMapPackEntity>,
+        skippedLocal: Int
+    ) {
+        var updatedCount = 0
+        var failedCount = 0
+        try {
+            packsToUpdate.forEachIndexed { idx, pack ->
+                _mapUpdateState.value = MapUpdateState(
+                    isUpdating = true,
+                    currentIndex = idx + 1,
+                    totalCount = packsToUpdate.size,
+                    currentMapName = pack.name,
+                    progressFraction = 0f,
+                    detailLabel = "Preparing update (${idx + 1}/${packsToUpdate.size})..."
+                )
+                val updated = runCatching {
+                    offlineMapManager.updateInstalledMapPack(
+                        pack = pack,
+                        beforeReplaceFile = { path -> mbTilesServer.closePackByPath(path) },
+                        onProgress = { frac, detail ->
+                            _mapUpdateState.update { current ->
+                                current.copy(
+                                    progressFraction = frac,
+                                    detailLabel = detail
+                                )
+                            }
+                        }
+                    )
+                }.getOrElse { err ->
+                    if (err is kotlinx.coroutines.CancellationException) throw err
+                    null
+                }
+                if (updated != null) {
+                    dao.insertMapPack(updated)
+                    _styleRevision.update { it + 1 }
+                    updatedCount++
+                } else {
+                    failedCount++
+                }
+            }
+
+            val summary = buildString {
+                append("Updated $updatedCount/${packsToUpdate.size} map(s)")
+                if (failedCount > 0) append(" • $failedCount failed")
+                if (skippedLocal > 0) append(" • $skippedLocal local skipped")
+            }
+            _mapUpdateState.value = MapUpdateState(
+                isUpdating = false,
+                currentIndex = packsToUpdate.size,
+                totalCount = packsToUpdate.size,
+                progressFraction = 1f,
+                lastSummary = summary
+            )
+            postMessage(summary)
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            _mapUpdateState.update {
+                it.copy(
+                    isUpdating = false,
+                    currentMapName = null,
+                    detailLabel = null,
+                    lastSummary = "Map update cancelled ($updatedCount updated)"
+                )
+            }
+        }
     }
 
     companion object {

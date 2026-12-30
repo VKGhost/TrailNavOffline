@@ -7,6 +7,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.trailnav.offline.data.db.OfflineMapPackEntity
 import com.trailnav.offline.data.model.DownloadStatus
 import com.trailnav.offline.data.model.PackDownloadState
+import com.trailnav.offline.data.model.RegionCatalog
 import com.trailnav.offline.data.model.RegionDetailLevel
 import com.trailnav.offline.data.model.RegionSubdivision
 import com.trailnav.offline.data.model.RegionalPackItem
@@ -496,6 +497,223 @@ class OfflineMapManager(private val context: Context) {
         val safeBase = packId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         File(mapsDirectory, "$safeBase.$ext.part").delete()
         _downloads.update { it - packId }
+    }
+
+    /**
+     * Resolves how an installed [OfflineMapPackEntity] can be refreshed online (Protomaps region,
+     * 28 km high-detail trail overlay, or direct HTTP/HTTPS URL), or returns null for local-only imports.
+     */
+    sealed class UpdateTarget {
+        data class Region(val subdivision: RegionSubdivision, val requestedMaxZoom: Int) : UpdateTarget()
+        data class TrailOverlay(val packId: String, val label: String, val centerLat: Double, val centerLon: Double) : UpdateTarget()
+        data class RemoteUrl(val url: String) : UpdateTarget()
+    }
+
+    fun resolveUpdateTarget(pack: OfflineMapPackEntity): UpdateTarget? {
+        val src = pack.sourceUri.orEmpty()
+        val fileName = File(pack.localFilePath).name
+
+        // 1. Protomaps country/region extract (via sourceUri or matching filename <regionId>_z<N>.mbtiles)
+        if (src.startsWith("protomaps://") && !src.startsWith("protomaps://trail/")) {
+            val regionId = src.removePrefix("protomaps://").trim()
+            val sub = RegionCatalog.findSubdivisionById(regionId)
+            if (sub != null) {
+                val zoomFromFile = Regex("_z(\\d+)\\.mbtiles$", RegexOption.IGNORE_CASE)
+                    .find(fileName)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                val targetZoom = (zoomFromFile ?: pack.maxZoom).coerceIn(9, 14)
+                return UpdateTarget.Region(sub, targetZoom)
+            }
+        }
+        val regionFileMatch = Regex("^([a-z0-9_]+)_z(\\d+)\\.mbtiles$", RegexOption.IGNORE_CASE).find(fileName)
+        if (regionFileMatch != null) {
+            val regionId = regionFileMatch.groupValues[1]
+            val sub = RegionCatalog.findSubdivisionById(regionId)
+            if (sub != null) {
+                val targetZoom = regionFileMatch.groupValues[2].toIntOrNull()?.coerceIn(9, 14)
+                    ?: pack.maxZoom.coerceIn(9, 14)
+                return UpdateTarget.Region(sub, targetZoom)
+            }
+        }
+
+        // 2. Protomaps 28 km High-Detail Trail overlay
+        if (src.startsWith("protomaps://trail/") || fileName.startsWith("trail_hd_")) {
+            val lat = pack.centerLat
+            val lon = pack.centerLon
+            if (lat != null && lon != null && lat.isFinite() && lon.isFinite()) {
+                val packId = src.removePrefix("protomaps://trail/").ifBlank {
+                    fileName.substringBefore("_z14").ifBlank { "trail_hd_${pack.id}" }
+                }
+                val label = pack.name.substringBefore(" Trails").ifBlank { pack.name }
+                return UpdateTarget.TrailOverlay(packId, label, lat, lon)
+            }
+        }
+
+        // 3. Direct HTTP/HTTPS pack (sample World Overview or custom URL)
+        if (src.startsWith("http://", ignoreCase = true) || src.startsWith("https://", ignoreCase = true)) {
+            return UpdateTarget.RemoteUrl(src)
+        }
+
+        return null
+    }
+
+    fun isPackUpdatable(pack: OfflineMapPackEntity): Boolean = resolveUpdateTarget(pack) != null
+
+    /**
+     * Re-downloads a fresh copy of [pack] into a staging file while keeping the existing offline
+     * map fully usable until the download finishes, then invokes [beforeReplaceFile] and swaps atomically.
+     */
+    suspend fun updateInstalledMapPack(
+        pack: OfflineMapPackEntity,
+        beforeReplaceFile: (String) -> Unit,
+        onProgress: (fraction: Float, detailLabel: String) -> Unit
+    ): OfflineMapPackEntity? = withContext(Dispatchers.IO) {
+        val target = resolveUpdateTarget(pack) ?: return@withContext null
+        val finalFile = File(pack.localFilePath)
+        val partFile = File(finalFile.parentFile ?: mapsDirectory, "${finalFile.name}.update.part")
+        val stagingFile = File(finalFile.parentFile ?: mapsDirectory, "${finalFile.name}.update.new")
+
+        fun cleanupStaging() {
+            runCatching { partFile.delete() }
+            runCatching { File(partFile.absolutePath + "-journal").delete() }
+            runCatching { File(partFile.absolutePath + "-wal").delete() }
+            runCatching { File(partFile.absolutePath + "-shm").delete() }
+            runCatching { stagingFile.delete() }
+        }
+
+        cleanupStaging()
+
+        try {
+            when (target) {
+                is UpdateTarget.Region -> {
+                    onProgress(0f, "Checking latest Protomaps build for ${target.subdivision.name}...")
+                    val result = PmTilesRegionExtractor.extractRegionToMbTiles(
+                        region = target.subdivision,
+                        requestedMaxZoom = target.requestedMaxZoom,
+                        partDbFile = partFile,
+                        finalDbFile = stagingFile
+                    ) { progress ->
+                        val frac = (progress.tilesDone.toFloat() / progress.tilesTotal.coerceAtLeast(1).toFloat())
+                            .coerceIn(0f, 1f)
+                        onProgress(
+                            frac,
+                            "z${progress.currentZoom}/z${progress.effectiveMaxZoom} • ${progress.tilesDone}/${progress.tilesTotal} tiles"
+                        )
+                    }
+                    replaceFileSafely(result.outputFile, finalFile, beforeReplaceFile)
+                    buildPackEntity(
+                        file = finalFile,
+                        format = "MBTILES",
+                        sourceUri = "protomaps://${target.subdivision.id}",
+                        displayName = "${target.subdivision.name} (${target.subdivision.countryCode}) z0-${result.effectiveMaxZoom}",
+                        fallbackCenterLat = target.subdivision.centerLat,
+                        fallbackCenterLon = target.subdivision.centerLon
+                    ).copy(id = pack.id, isActive = true, addedAtMillis = System.currentTimeMillis())
+                }
+
+                is UpdateTarget.TrailOverlay -> {
+                    onProgress(0f, "Updating z0-z14 trails for ${target.label}...")
+                    val region = PmTilesRegionExtractor.buildRadiusRegion(
+                        id = target.packId,
+                        name = target.label,
+                        centerLat = target.centerLat,
+                        centerLon = target.centerLon,
+                        radiusKm = 28.0
+                    )
+                    val result = PmTilesRegionExtractor.extractRegionToMbTiles(
+                        region = region,
+                        requestedMaxZoom = 14,
+                        partDbFile = partFile,
+                        finalDbFile = stagingFile,
+                        minZoom = 0
+                    ) { progress ->
+                        val frac = (progress.tilesDone.toFloat() / progress.tilesTotal.coerceAtLeast(1).toFloat())
+                            .coerceIn(0f, 1f)
+                        onProgress(
+                            frac,
+                            "z${progress.currentZoom}/z${progress.effectiveMaxZoom} • ${progress.tilesDone}/${progress.tilesTotal} trail tiles"
+                        )
+                    }
+                    replaceFileSafely(result.outputFile, finalFile, beforeReplaceFile)
+                    buildPackEntity(
+                        file = finalFile,
+                        format = "MBTILES",
+                        sourceUri = "protomaps://trail/${target.packId}",
+                        displayName = "${target.label} Trails (z0-${result.effectiveMaxZoom})",
+                        fallbackCenterLat = target.centerLat,
+                        fallbackCenterLon = target.centerLon
+                    ).copy(id = pack.id, isActive = true, addedAtMillis = System.currentTimeMillis())
+                }
+
+                is UpdateTarget.RemoteUrl -> {
+                    onProgress(0f, "Downloading latest ${pack.name}...")
+                    var conn: HttpURLConnection? = null
+                    try {
+                        conn = (URL(target.url).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 15_000
+                            readTimeout = 30_000
+                            instanceFollowRedirects = true
+                            setRequestProperty("User-Agent", "TrailNavOffline/1.0")
+                        }
+                        conn.connect()
+                        if (conn.responseCode != HttpURLConnection.HTTP_OK) {
+                            throw IllegalStateException("HTTP ${conn.responseCode} ${conn.responseMessage}")
+                        }
+                        val totalBytes = conn.contentLengthLong
+                        var downloaded = 0L
+                        conn.inputStream.use { input ->
+                            FileOutputStream(stagingFile).use { output ->
+                                val buffer = ByteArray(64 * 1024)
+                                var lastUi = System.currentTimeMillis()
+                                while (isActive) {
+                                    val read = input.read(buffer)
+                                    if (read <= 0) break
+                                    output.write(buffer, 0, read)
+                                    downloaded += read
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastUi >= 250L) {
+                                        lastUi = now
+                                        val frac = if (totalBytes > 0L) {
+                                            (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                                        } else {
+                                            0f
+                                        }
+                                        onProgress(frac, "Downloading ${pack.name}...")
+                                    }
+                                }
+                                output.flush()
+                            }
+                        }
+                        if (!isActive) throw CancellationException("Map update cancelled")
+                    } finally {
+                        conn?.disconnect()
+                    }
+                    replaceFileSafely(stagingFile, finalFile, beforeReplaceFile)
+                    buildPackEntity(
+                        file = finalFile,
+                        format = pack.format,
+                        sourceUri = target.url,
+                        displayName = pack.name,
+                        fallbackCenterLat = pack.centerLat,
+                        fallbackCenterLon = pack.centerLon
+                    ).copy(id = pack.id, isActive = true, addedAtMillis = System.currentTimeMillis())
+                }
+            }
+        } finally {
+            cleanupStaging()
+        }
+    }
+
+    private fun replaceFileSafely(
+        stagingFile: File,
+        finalFile: File,
+        beforeReplaceFile: (String) -> Unit
+    ) {
+        beforeReplaceFile(finalFile.absolutePath)
+        if (finalFile.exists()) finalFile.delete()
+        if (!stagingFile.renameTo(finalFile)) {
+            stagingFile.copyTo(finalFile, overwrite = true)
+            stagingFile.delete()
+        }
     }
 
     fun scanLocalMapsDirectory(): List<OfflineMapPackEntity> {

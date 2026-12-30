@@ -128,6 +128,7 @@ private fun TrailNavMainScreen(
     val mapPacks by viewModel.mapPacks.collectAsStateWithLifecycle()
     val activeMapPacks by viewModel.activeMapPacks.collectAsStateWithLifecycle()
     val downloadStates by viewModel.downloadStates.collectAsStateWithLifecycle()
+    val mapUpdateState by viewModel.mapUpdateState.collectAsStateWithLifecycle()
     val styleJson by viewModel.mapStyleJson.collectAsStateWithLifecycle()
 
     val activeMapsLabel = when (activeMapPacks.size) {
@@ -386,6 +387,7 @@ private fun TrailNavMainScreen(
                 isSearchingAddress = isSearchingAddress,
                 mapPacks = mapPacks,
                 downloadStates = downloadStates,
+                mapUpdateState = mapUpdateState,
                 tracks = tracks,
                 waypoints = waypoints,
                 onPickSafFolder = { safFolderLauncher.launch(null) },
@@ -396,6 +398,9 @@ private fun TrailNavMainScreen(
                     dismissSheetSafely()
                 },
                 onDeleteMapPack = { viewModel.deleteMapPack(it) },
+                onUpdateAllMaps = { viewModel.updateAllInstalledMaps() },
+                onUpdateSingleMapPack = { viewModel.updateSingleMapPack(it) },
+                onCancelMapUpdates = { viewModel.cancelMapUpdates() },
                 onStartOrResumeDownload = { viewModel.startOrResumeDownload(it) },
                 onStartOrResumeRegionDownload = { region, detail ->
                     viewModel.startOrResumeRegionDownload(region, detail)

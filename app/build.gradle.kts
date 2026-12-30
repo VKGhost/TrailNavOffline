@@ -22,8 +22,8 @@ android {
         applicationId = "com.vkghost.trailnavoffline"
         minSdk = 29
         targetSdk = 36
-        versionCode = 7
-        versionName = "6.0"
+        versionCode = 8
+        versionName = "7.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
