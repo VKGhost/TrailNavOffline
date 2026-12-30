@@ -22,8 +22,8 @@ android {
         applicationId = "com.vkghost.trailnavoffline"
         minSdk = 29
         targetSdk = 36
-        versionCode = 9
-        versionName = "8.0"
+        versionCode = 10
+        versionName = "8.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -38,6 +38,14 @@ android {
             reset()
             include("arm64-v8a", "x86_64")
             isUniversalApk = true
+        }
+    }
+
+    bundle {
+        language {
+            // Keep all 30 in-app UI translations inside the base APK so switching
+            // App Language in Settings works instantaneously and 100% offline.
+            enableSplit = false
         }
     }
 

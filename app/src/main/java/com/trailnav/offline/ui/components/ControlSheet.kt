@@ -836,7 +836,7 @@ private fun OfflineMapsTab(
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "High-Detail Terrain Trails (z12–z14)",
+                        tr(R.string.maps_high_detail_trails),
                         style = MaterialTheme.typography.titleMedium,
                         color = TrailLime
                     )
@@ -852,7 +852,7 @@ private fun OfflineMapsTab(
                     ) {
                         Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Add z12–z14 Trails Around Map View (28 km)")
+                        Text(tr(R.string.maps_add_trails_here))
                     }
                     if (activeDestination != null) {
                         OutlinedButton(
@@ -1188,8 +1188,8 @@ private fun RegionSelectorDownloadSection(
                     onValueChange = {},
                     readOnly = true,
                     enabled = false,
-                    label = { Text("Country (${RegionCatalog.countries.size} Available)") },
-                    placeholder = { Text("Tap to search & select a country") },
+                    label = { Text(tr(R.string.maps_select_country, RegionCatalog.countries.size)) },
+                    placeholder = { Text(tr(R.string.maps_tap_select_country)) },
                     trailingIcon = {
                         Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Select Country", tint = TrailTextSecondary)
                     },

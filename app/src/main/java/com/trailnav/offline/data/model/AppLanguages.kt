@@ -2,6 +2,7 @@ package com.trailnav.offline.data.model
 
 import android.content.Context
 import android.content.res.Configuration
+import android.os.LocaleList
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
@@ -153,6 +154,7 @@ object AppLocaleHelper {
         val targetLocale = effective.toLocale()
         val config = Configuration(base.resources.configuration)
         config.setLocale(targetLocale)
+        config.setLocales(LocaleList(targetLocale))
         return base.createConfigurationContext(config)
     }
 }
